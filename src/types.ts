@@ -7,11 +7,13 @@ export type EdgeRelationKind = 'dispatch' | 'handoff' | 'review' | 'question' | 
 export type ThemeMode = 'light' | 'orca' | 'dark'
 
 export interface ChatTranscriptEntry {
-  kind: 'message' | 'tool' | 'other'
+  kind: 'message' | 'tool' | 'reasoning' | 'other'
   role?: 'user' | 'assistant' | 'system'
   text?: string
   name?: string
   state?: string
+  detail?: string
+  isError?: boolean
   timestamp?: number | null
 }
 
@@ -22,6 +24,15 @@ export interface AgentChatHistoryResult {
   turnState: 'working' | 'done' | 'unknown'
   entries: ChatTranscriptEntry[]
   error?: string
+}
+
+export interface WorkerChatHistoryResult extends AgentChatHistoryResult {
+  dispatchId: string | null
+  source: 'transcript' | 'terminal' | 'agent-read' | 'fallback'
+  workerStatus: string | null
+  liveness: 'live' | 'exited' | 'unknown'
+  canReply: boolean
+  replyMode: 'dispatch' | 'agent' | 'readonly'
 }
 
 export interface BotChatSummary {

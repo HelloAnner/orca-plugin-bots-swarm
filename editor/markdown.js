@@ -1,0 +1,383 @@
+// Zero-dependency, XSS-safe CommonMark / GFM Markdown renderer for Orca Bots Swarm.
+// Supports headings, horizontal rules, merged blockquotes, nested ul/ol/task lists,
+// GFM tables with column alignment, fenced code blocks with language bar & copy button,
+// inline code/bold/italic/strikethrough/links/file-chips, and Orca system-noise folding.
+
+export function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function isSafeExternalUrl(url) {
+  return /^(https?:\/\/|mailto:)/i.test(url)
+}
+
+function isFileUrl(url) {
+  return /^file:\/\//i.test(url)
+}
+
+export function formatInline(rawText) {
+  const src = String(rawText ?? '')
+  // 1. Extract inline code spans first so inner markdown/HTML is untouched
+  const codeSpans = []
+  const withCodeTokens = src.replace(/`([^`\n]+)`/g, (_m, inner) => {
+    const idx = codeSpans.length
+    codeSpans.push(`<code>${escapeHtml(inner)}</code>`)
+    return `@@ICODE_${idx}@@`
+  })
+
+  // 2. Extract markdown links [label](href) before escaping so URL validation sees raw scheme
+  const linkTokens = []
+  const withLinkTokens = withCodeTokens.replace(
+    /\[([^\]]+)\]\(([^)\s]+)\)/g,
+    (_m, label, href) => {
+      const idx = linkTokens.length
+      const safeLabel = formatEmphasis(escapeHtml(label))
+      if (isSafeExternalUrl(href)) {
+        linkTokens.push(
+          `<a class="orca-md-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`
+        )
+      } else if (isFileUrl(href)) {
+        const displayPath = href.replace(/^file:\/\//i, '')
+        linkTokens.push(
+          `<span class="orca-md-file-chip" title="${escapeHtml(displayPath)}">${safeLabel}</span>`
+        )
+      } else {
+        // Unsafe scheme (e.g. javascript:) -> neutralize to escaped label text only
+        linkTokens.push(safeLabel)
+      }
+      return `@@ILINK_${idx}@@`
+    }
+  )
+
+  // 3. Escape remaining HTML and apply emphasis formatting
+  let out = formatEmphasis(escapeHtml(withLinkTokens))
+
+  // 4. Restore link & inline code tokens
+  out = out.replace(/@@ILINK_(\d+)@@/g, (_m, i) => linkTokens[Number(i)] ?? '')
+  out = out.replace(/@@ICODE_(\d+)@@/g, (_m, i) => codeSpans[Number(i)] ?? '')
+  return out
+}
+
+function formatEmphasis(escaped) {
+  let out = escaped
+  // Bold: **text** or __text__
+  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+  out = out.replace(/(^|[\s(（【])__([^_\n]+)__(?=[\s.,!?;:)\]}）】]|$)/g, '$1<strong>$2</strong>')
+  // Strikethrough: ~~text~~
+  out = out.replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+  // Italic: *text* or _text_ (word-boundary safe so snake_case is preserved)
+  out = out.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '<em>$1</em>')
+  out = out.replace(/(^|[\s(（【])_([^_\n]+)_(?=[\s.,!?;:)\]}）】]|$)/g, '$1<em>$2</em>')
+  return out
+}
+
+function isTableSeparatorLine(line) {
+  const t = line.trim()
+  if (!t.includes('-')) return false
+  const stripped = t.replace(/^\|/, '').replace(/\|$/, '')
+  const cells = stripped.split('|').map((c) => c.trim())
+  if (cells.length === 0) return false
+  return cells.every((c) => /^:?-{3,}:?$/.test(c))
+}
+
+function splitTableRow(line) {
+  const t = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+  // Respect escaped pipes \|
+  const cells = []
+  let cur = ''
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === '\\' && t[i + 1] === '|') {
+      cur += '|'
+      i++
+    } else if (t[i] === '|') {
+      cells.push(cur.trim())
+      cur = ''
+    } else {
+      cur += t[i]
+    }
+  }
+  cells.push(cur.trim())
+  return cells
+}
+
+function parseTableAlignments(sepLine) {
+  return splitTableRow(sepLine).map((cell) => {
+    const left = cell.startsWith(':')
+    const right = cell.endsWith(':')
+    if (left && right) return 'center'
+    if (right) return 'right'
+    return 'left'
+  })
+}
+
+function parseListLine(rawLine) {
+  const expanded = rawLine.replace(/\t/g, '  ')
+  const ulMatch = expanded.match(/^(\s*)([-*•])\s+(.*)$/)
+  if (ulMatch) {
+    const content = ulMatch[3]
+    const taskMatch = content.match(/^\[([ xX])\]\s+(.*)$/)
+    return {
+      indent: ulMatch[1].length,
+      tag: 'ul',
+      isTask: Boolean(taskMatch),
+      checked: taskMatch ? taskMatch[1].toLowerCase() === 'x' : false,
+      text: taskMatch ? taskMatch[2] : content
+    }
+  }
+  const olMatch = expanded.match(/^(\s*)\d+[.)]\s+(.*)$/)
+  if (olMatch) {
+    return {
+      indent: olMatch[1].length,
+      tag: 'ol',
+      isTask: false,
+      checked: false,
+      text: olMatch[2]
+    }
+  }
+  return null
+}
+
+function renderListBlock(lines, startIdx) {
+  const html = []
+  const stack = [] // Array<{ tag: 'ul'|'ol', indent: number }>
+  let i = startIdx
+
+  const closeTo = (targetLen) => {
+    while (stack.length > targetLen) {
+      const top = stack.pop()
+      html.push(`</li></${top.tag}>`)
+    }
+  }
+
+  while (i < lines.length) {
+    const parsed = parseListLine(lines[i])
+    if (!parsed) break
+
+    if (stack.length === 0) {
+      stack.push({ tag: parsed.tag, indent: parsed.indent })
+      html.push(`<${parsed.tag} class="orca-md-list">`)
+    } else {
+      const top = stack[stack.length - 1]
+      if (parsed.indent > top.indent) {
+        stack.push({ tag: parsed.tag, indent: parsed.indent })
+        html.push(`<${parsed.tag} class="orca-md-list">`)
+      } else {
+        while (stack.length > 1 && parsed.indent < stack[stack.length - 1].indent) {
+          const popped = stack.pop()
+          html.push(`</li></${popped.tag}>`)
+        }
+        const curTop = stack[stack.length - 1]
+        if (curTop.tag !== parsed.tag) {
+          html.push(`</li></${curTop.tag}>`)
+          curTop.tag = parsed.tag
+          html.push(`<${parsed.tag} class="orca-md-list">`)
+        } else {
+          html.push('</li>')
+        }
+      }
+    }
+
+    if (parsed.isTask) {
+      html.push(
+        `<li class="orca-md-task-item"><span class="orca-md-checkbox ${parsed.checked ? 'is-checked' : ''}" aria-hidden="true">${parsed.checked ? '✓' : ''}</span><span>${formatInline(parsed.text)}</span>`
+      )
+    } else {
+      html.push(`<li>${formatInline(parsed.text)}`)
+    }
+    i++
+  }
+
+  closeTo(0)
+  return { html: html.join(''), nextIdx: i }
+}
+
+export function renderMarkdown(rawText) {
+  const src = String(rawText ?? '').replace(/\r\n/g, '\n')
+  if (!src.trim()) return '<p></p>'
+
+  const lines = src.split('\n')
+  const out = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+    const trimmed = line.trim()
+
+    // Blank line
+    if (!trimmed) {
+      i++
+      continue
+    }
+
+    // Fenced code block (``` or ~~~)
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})([a-zA-Z0-9_.#+-]*)\s*$/)
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0]
+      const fenceLen = fenceMatch[1].length
+      const lang = fenceMatch[2] || ''
+      const codeLines = []
+      i++
+      while (i < lines.length) {
+        const closeTrim = lines[i].trim()
+        if (closeTrim.startsWith(fenceChar.repeat(fenceLen)) && closeTrim.replaceAll(fenceChar, '') === '') {
+          i++
+          break
+        }
+        codeLines.push(lines[i])
+        i++
+      }
+      const codeHtml = escapeHtml(codeLines.join('\n'))
+      out.push(
+        `<div class="orca-md-code-block"><div class="orca-md-code-head"><span class="orca-md-code-lang">${escapeHtml(lang || 'code')}</span><button type="button" class="orca-md-copy-btn" data-copy-code="1">复制</button></div><pre><code>${codeHtml}</code></pre></div>`
+      )
+      continue
+    }
+
+    // Heading (# .. ####)
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/)
+    if (headingMatch) {
+      const level = headingMatch[1].length
+      out.push(`<h${level} class="orca-md-h${level}">${formatInline(headingMatch[2].trim())}</h${level}>`)
+      i++
+      continue
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      out.push('<hr class="orca-md-hr" />')
+      i++
+      continue
+    }
+
+    // Blockquote (merge consecutive > lines)
+    if (trimmed.startsWith('>')) {
+      const quoteLines = []
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''))
+        i++
+      }
+      out.push(`<blockquote class="orca-md-quote">${renderMarkdown(quoteLines.join('\n'))}</blockquote>`)
+      continue
+    }
+
+    // GFM Table (header + separator row)
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+      const headers = splitTableRow(line)
+      const aligns = parseTableAlignments(lines[i + 1])
+      i += 2
+      const bodyRows = []
+      while (i < lines.length) {
+        const rowLine = lines[i].trim()
+        if (!rowLine || !rowLine.includes('|')) break
+        bodyRows.push(splitTableRow(lines[i]))
+        i++
+      }
+      const headCells = headers
+        .map((h, idx) => `<th style="text-align:${aligns[idx] || 'left'}">${formatInline(h)}</th>`)
+        .join('')
+      const bodyHtml = bodyRows
+        .map((row) => {
+          const cells = headers
+            .map((_, idx) => `<td style="text-align:${aligns[idx] || 'left'}">${formatInline(row[idx] ?? '')}</td>`)
+            .join('')
+          return `<tr>${cells}</tr>`
+        })
+        .join('')
+      out.push(
+        `<div class="orca-md-table-wrap"><table class="orca-md-table"><thead><tr>${headCells}</tr></thead><tbody>${bodyHtml}</tbody></table></div>`
+      )
+      continue
+    }
+
+    // Lists (unordered, ordered, nested, task lists)
+    if (parseListLine(line)) {
+      const { html, nextIdx } = renderListBlock(lines, i)
+      out.push(html)
+      i = nextIdx
+      continue
+    }
+
+    // Plain paragraph (accumulate until next block starter or blank line)
+    const paraLines = []
+    while (i < lines.length) {
+      const cur = lines[i]
+      const ct = cur.trim()
+      if (!ct) break
+      if (
+        /^(`{3,}|~{3,})/.test(ct) ||
+        /^#{1,4}\s+/.test(ct) ||
+        /^(-{3,}|\*{3,}|_{3,})$/.test(ct) ||
+        ct.startsWith('>') ||
+        parseListLine(cur) ||
+        (ct.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]))
+      ) {
+        break
+      }
+      paraLines.push(formatInline(ct))
+      i++
+    }
+    if (paraLines.length > 0) {
+      out.push(`<p>${paraLines.join('<br />')}</p>`)
+    } else {
+      i++
+    }
+  }
+
+  return out.join('') || '<p></p>'
+}
+
+/**
+ * Separates noisy Orca orchestration preambles / agent-mail boilerplate from the
+ * actual human/agent prose so the single-chat page stays focused and readable.
+ */
+export function splitSystemNoise(rawText) {
+  const text = String(rawText ?? '').trim()
+  if (!text) return { noiseLabel: null, noiseText: null, mainText: '' }
+
+  // 1. Dispatched worker preamble before `=== TASK ===`
+  const taskMarkerIdx = text.indexOf('=== TASK ===')
+  if (
+    taskMarkerIdx > 40 &&
+    (text.startsWith('You are working inside Orca') || text.includes('Your coordinator\'s Orca session ID'))
+  ) {
+    const preamble = text.slice(0, taskMarkerIdx).trim()
+    const body = text.slice(taskMarkerIdx + '=== TASK ==='.length).trim()
+    return {
+      noiseLabel: 'Orca Worker 调度系统说明',
+      noiseText: preamble,
+      mainText: body
+    }
+  }
+
+  // 2. Bracketed `[Agent mail...]` or `[Orca:...]` blocks
+  if (/^\[(Agent mail|Orca:)/i.test(text)) {
+    const closeIdx = text.indexOf(']')
+    if (closeIdx > 20) {
+      const prefix = text.slice(0, closeIdx + 1).trim()
+      const rest = text.slice(closeIdx + 1).trim()
+      return {
+        noiseLabel: /^\[Agent mail/i.test(prefix) ? 'Agent Mail 投递说明' : 'Orca 系统提示',
+        noiseText: prefix,
+        mainText: rest
+      }
+    }
+  }
+
+  // 3. Multi-line `──── From: ... ────` envelope followed by optional trailing `[Agent mail...]`
+  const mailFooterMatch = text.match(/\n\n(\[Agent mail[\s\S]{30,}\])$/)
+  if (mailFooterMatch) {
+    const main = text.slice(0, mailFooterMatch.index).trim()
+    return {
+      noiseLabel: 'Agent Mail 协议提示',
+      noiseText: mailFooterMatch[1].trim(),
+      mainText: main
+    }
+  }
+
+  return { noiseLabel: null, noiseText: null, mainText: text }
+}

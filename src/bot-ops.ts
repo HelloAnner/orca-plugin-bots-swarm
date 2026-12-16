@@ -25,13 +25,20 @@ import type {
   NativeUiTriggerInput,
   NativeUiTriggerResult,
   ReadChatInput,
+  ReadWorkerChatInput,
   RepoEntry,
   SaveBotFileInput,
   SendChatInput,
   SendChatResult,
+  SendWorkerMessageInput,
   UpdateBotConfigInput
 } from './protocol.ts'
-import type { AgentChatHistoryResult, ChatTranscriptEntry, EdgeRelationKind } from './types.ts'
+import type {
+  AgentChatHistoryResult,
+  ChatTranscriptEntry,
+  EdgeRelationKind,
+  WorkerChatHistoryResult
+} from './types.ts'
 
 export type OrcaCliRunner = <T>(
   args: readonly string[],
@@ -1178,4 +1185,321 @@ export async function answerNeedsYouItem(
     },
     runner
   )
+}
+
+function stripAnsiCodes(str: string): string {
+  // eslint-disable-next-line no-control-regex
+  return str.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '')
+}
+
+function summarizeToolInput(input: unknown): string | undefined {
+  if (!input || typeof input !== 'object') return undefined
+  const obj = input as Record<string, unknown>
+  for (const key of ['command', 'CommandLine', 'Path', 'path', 'file_path', 'query', 'url', 'subject']) {
+    const val = obj[key]
+    if (typeof val === 'string' && val.trim()) {
+      const clean = val.replace(/\s+/g, ' ').trim()
+      return clean.length > 96 ? `${clean.slice(0, 95)}…` : clean
+    }
+  }
+  return undefined
+}
+
+export function parseWorkerReadTranscript(
+  data: Record<string, unknown>
+): { entries: ChatTranscriptEntry[]; source: 'transcript' | 'terminal' } {
+  const entries: ChatTranscriptEntry[] = []
+  const rawSource = typeof data.source === 'string' ? data.source.toLowerCase() : 'transcript'
+
+  if (rawSource === 'terminal') {
+    const termObj = (data.terminal && typeof data.terminal === 'object'
+      ? data.terminal
+      : {}) as Record<string, unknown>
+    let termText = ''
+    if (typeof termObj.text === 'string') termText = termObj.text
+    else if (typeof termObj.output === 'string') termText = termObj.output
+    else if (typeof data.output === 'string') termText = data.output
+    else if (typeof data.text === 'string') termText = data.text
+    else if (Array.isArray(termObj.lines)) {
+      termText = termObj.lines
+        .map((l) => (typeof l === 'string' ? l : typeof (l as Record<string, unknown>)?.text === 'string' ? String((l as Record<string, unknown>).text) : ''))
+        .filter(Boolean)
+        .join('\n')
+    } else if (Array.isArray(termObj.chunks)) {
+      termText = termObj.chunks
+        .map((c) => (typeof c === 'string' ? c : typeof (c as Record<string, unknown>)?.text === 'string' ? String((c as Record<string, unknown>).text) : ''))
+        .filter(Boolean)
+        .join('')
+    }
+
+    const cleaned = stripAnsiCodes(termText).trim()
+    if (cleaned) {
+      entries.push({
+        kind: 'message',
+        role: 'assistant',
+        text: `\`\`\`text\n${cleaned.slice(-12_000)}\n\`\`\``,
+        timestamp: null
+      })
+    }
+    return { entries, source: 'terminal' }
+  }
+
+  const transcript = (data.transcript && typeof data.transcript === 'object'
+    ? data.transcript
+    : {}) as Record<string, unknown>
+  const messages = Array.isArray(transcript.messages) ? transcript.messages : []
+  const toolByCallId = new Map<string, ChatTranscriptEntry>()
+
+  for (const rawMsg of messages) {
+    if (!rawMsg || typeof rawMsg !== 'object') continue
+    const msg = rawMsg as Record<string, unknown>
+    const roleRaw = typeof msg.role === 'string' ? msg.role.toLowerCase() : ''
+    const ts = typeof msg.timestamp === 'number' ? msg.timestamp : null
+    const blocks = Array.isArray(msg.blocks) ? msg.blocks : []
+
+    if (roleRaw === 'reasoning') {
+      const thoughtText = blocks
+        .map((b) => (b && typeof b === 'object' && typeof (b as Record<string, unknown>).text === 'string' ? String((b as Record<string, unknown>).text) : ''))
+        .join('\n')
+        .trim()
+      if (thoughtText) {
+        entries.push({ kind: 'reasoning', text: thoughtText, timestamp: ts })
+      }
+      continue
+    }
+
+    const normRole: ChatTranscriptEntry['role'] =
+      roleRaw === 'user' ? 'user' : roleRaw === 'system' ? 'system' : 'assistant'
+
+    if (blocks.length === 0 && typeof msg.text === 'string' && msg.text.trim()) {
+      entries.push({ kind: 'message', role: normRole, text: msg.text, timestamp: ts })
+      continue
+    }
+
+    let textBuf: string[] = []
+    const flushText = (): void => {
+      const joined = textBuf.join('\n').trim()
+      textBuf = []
+      if (joined) {
+        entries.push({ kind: 'message', role: normRole, text: joined, timestamp: ts })
+      }
+    }
+
+    for (const rawBlock of blocks) {
+      if (!rawBlock || typeof rawBlock !== 'object') continue
+      const b = rawBlock as Record<string, unknown>
+      const bType = typeof b.type === 'string' ? b.type.toLowerCase() : ''
+
+      if (bType === 'text' || (!bType && typeof b.text === 'string')) {
+        if (typeof b.text === 'string' && b.text.trim()) {
+          textBuf.push(b.text)
+        }
+      } else if (bType === 'tool-call' || bType === 'tool_call' || bType === 'tool') {
+        flushText()
+        const callId = typeof b.callId === 'string' ? b.callId : null
+        const exitErr = typeof b.exitCode === 'number' && b.exitCode !== 0
+        const detail = summarizeToolInput(b.input)
+        const entry: ChatTranscriptEntry = {
+          kind: 'tool',
+          name: typeof b.name === 'string' && b.name ? b.name : 'tool',
+          state: typeof b.state === 'string' && b.state ? b.state : 'completed',
+          ...(detail ? { detail } : {}),
+          ...(exitErr ? { isError: true } : {}),
+          timestamp: ts
+        }
+        entries.push(entry)
+        if (callId) toolByCallId.set(callId, entry)
+      } else if (bType === 'tool-result' || bType === 'tool_result') {
+        const callId = typeof b.callId === 'string' ? b.callId : null
+        const matched = callId ? toolByCallId.get(callId) : undefined
+        if (matched) {
+          if (b.isError === true) matched.isError = true
+          if (!matched.state || matched.state === 'running') matched.state = 'completed'
+        }
+      }
+    }
+
+    flushText()
+  }
+
+  return { entries, source: 'transcript' }
+}
+
+export async function readWorkerChatHistory(
+  input: ReadWorkerChatInput,
+  runner: OrcaCliRunner = runOrcaJson
+): Promise<WorkerChatHistoryResult> {
+  const dispatchId = (input.dispatchId || '').trim() || null
+  const orcaSessionId = (input.orcaSessionId || '').trim() || null
+  const limit = Math.min(120, Math.max(10, Math.round(input.limit ?? 60)))
+  const env =
+    input.environment && input.environment !== 'local' && SAFE_SELECTOR_RE.test(input.environment)
+      ? input.environment
+      : null
+
+  let entries: ChatTranscriptEntry[] = []
+  let source: WorkerChatHistoryResult['source'] = 'fallback'
+  let agent = input.agent || ''
+  let workerStatus: string | null = input.state ?? null
+  let liveness: WorkerChatHistoryResult['liveness'] = input.isActive ? 'live' : 'unknown'
+  let isReleased = false
+  let lastError: string | undefined
+
+  // 1. Primary path: official `orca orchestration worker-read --dispatch <id>`
+  if (dispatchId) {
+    const args = ['orchestration', 'worker-read', '--dispatch', dispatchId, '--limit', String(limit)]
+    if (env) args.push('--environment', env)
+
+    const res = await runner<Record<string, unknown>>(args, 12_000)
+    if (res.ok && res.data && typeof res.data === 'object') {
+      const d = res.data
+      if (typeof d.provider === 'string' && d.provider) agent = d.provider
+      const statusObj = (d.status && typeof d.status === 'object' ? d.status : {}) as Record<string, unknown>
+      const projObj = (d.projection && typeof d.projection === 'object' ? d.projection : {}) as Record<string, unknown>
+      const stageObj = (projObj.stage && typeof projObj.stage === 'object' ? projObj.stage : {}) as Record<string, unknown>
+      const liveObj = (projObj.liveness && typeof projObj.liveness === 'object' ? projObj.liveness : {}) as Record<string, unknown>
+      const resObj = (projObj.resource && typeof projObj.resource === 'object' ? projObj.resource : {}) as Record<string, unknown>
+
+      if (typeof statusObj.worker === 'string') workerStatus = statusObj.worker
+      else if (typeof stageObj.worker === 'string') workerStatus = stageObj.worker
+
+      const liveStr = String(statusObj.liveness ?? liveObj.verdict ?? '').toLowerCase()
+      if (liveStr === 'live') liveness = 'live'
+      else if (liveStr === 'exited') liveness = 'exited'
+
+      if (
+        d.archived === true ||
+        resObj.releaseState === 'released' ||
+        resObj.state === 'released' ||
+        statusObj.terminal === 'released'
+      ) {
+        isReleased = true
+      }
+
+      const parsed = parseWorkerReadTranscript(d)
+      entries = parsed.entries
+      source = parsed.source
+    } else if (!res.ok) {
+      lastError = res.error
+    }
+  }
+
+  // 2. Fallback path: `orca agent read <orcaSessionId>` when no dispatchId or empty transcript
+  if (entries.length === 0 && orcaSessionId) {
+    const agentRes = await readAgentChatHistory(
+      { chatId: orcaSessionId, environment: input.environment, limit },
+      runner
+    )
+    if (agentRes.ok && agentRes.entries.length > 0) {
+      entries = agentRes.entries
+      source = 'agent-read'
+      if (agentRes.agent) agent = agentRes.agent
+      if (agentRes.turnState === 'working') liveness = 'live'
+    } else if (!agentRes.ok && !lastError) {
+      lastError = agentRes.error
+    }
+  }
+
+  // 3. Graceful metadata synthesis fallback when transcript is completely empty
+  if (entries.length === 0) {
+    const taskPrompt = (input.runObjective || input.title || '').trim()
+    const summaryParts = [
+      (input.lastSummary || '').trim(),
+      input.note && input.note.trim() && input.note.trim() !== (input.lastSummary || '').trim()
+        ? `> 备注：${input.note.trim()}`
+        : ''
+    ].filter(Boolean)
+
+    if (taskPrompt) {
+      entries.push({ kind: 'message', role: 'user', text: taskPrompt, timestamp: null })
+    }
+    if (summaryParts.length > 0) {
+      entries.push({ kind: 'message', role: 'assistant', text: summaryParts.join('\n\n'), timestamp: null })
+    }
+    if (entries.length > 0) source = 'fallback'
+  }
+
+  const settledStates = new Set(['succeeded', 'failed', 'stopped', 'abandoned', 'cancelled', 'completed'])
+  const statusLow = (workerStatus || '').toLowerCase()
+  const isSettled = settledStates.has(statusLow) || isReleased
+  const isLive = !isSettled && (liveness === 'live' || statusLow === 'working' || statusLow === 'ready' || Boolean(input.isActive))
+
+  let canReply = false
+  let replyMode: WorkerChatHistoryResult['replyMode'] = 'readonly'
+  if (isLive && dispatchId) {
+    canReply = true
+    replyMode = 'dispatch'
+  } else if (!isSettled && orcaSessionId) {
+    canReply = true
+    replyMode = 'agent'
+  } else if (isLive && orcaSessionId) {
+    canReply = true
+    replyMode = 'agent'
+  }
+
+  const turnState: WorkerChatHistoryResult['turnState'] = isLive
+    ? 'working'
+    : isSettled || entries.length > 0
+      ? 'done'
+      : 'unknown'
+
+  return {
+    ok: entries.length > 0 || !lastError,
+    chatId: orcaSessionId || dispatchId || '',
+    dispatchId,
+    agent,
+    turnState,
+    entries,
+    source,
+    workerStatus,
+    liveness,
+    canReply,
+    replyMode,
+    ...(entries.length === 0 && lastError ? { error: lastError } : {})
+  }
+}
+
+export async function sendWorkerMessage(
+  input: SendWorkerMessageInput,
+  runner: OrcaCliRunner = runOrcaJson
+): Promise<SendChatResult> {
+  const text = (input.text || '').trim()
+  const dispatchId = (input.dispatchId || '').trim() || null
+  const orcaSessionId = (input.orcaSessionId || '').trim() || null
+  if (!text) return { ok: false, message: '发送内容不能为空' }
+
+  const env =
+    input.environment && input.environment !== 'local'
+      ? SAFE_SELECTOR_RE.test(input.environment)
+        ? input.environment
+        : null
+      : null
+  if (input.environment && input.environment !== 'local' && !env) {
+    return { ok: false, message: '无效的环境标识符' }
+  }
+
+  if (dispatchId && (input.isActive !== false || !orcaSessionId)) {
+    const firstLine = text.split(/\r?\n/)[0]?.trim() || 'Follow-up'
+    const subject = firstLine.length > 48 ? `${firstLine.slice(0, 47)}…` : firstLine
+    const args = ['orchestration', 'send']
+    if (env) args.push('--environment', env)
+    args.push('--to', `dispatch:${dispatchId}`, '--type', 'handoff', '--subject', subject, '--body', text)
+
+    const res = await runner<{ messageId?: string }>(args, 12_000)
+    if (res.ok) {
+      return { ok: true, message: '已向 Worker 发送指令', requestId: res.data?.messageId }
+    }
+    if (!orcaSessionId) {
+      return { ok: false, message: `发送失败：${res.error}` }
+    }
+  }
+
+  if (orcaSessionId) {
+    return await sendAgentChatMessage(
+      { chatId: orcaSessionId, environment: input.environment, text },
+      runner
+    )
+  }
+
+  return { ok: false, message: '该 Worker 当前不可回复（缺少活跃 dispatchId 或会话 ID）' }
 }

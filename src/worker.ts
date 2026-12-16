@@ -18,8 +18,10 @@ import {
   prewarmCreateBotCaches,
   readAgentChatHistory,
   readBotSoulAndMemory,
+  readWorkerChatHistory,
   saveBotSoulOrMemory,
   sendAgentChatMessage,
+  sendWorkerMessage,
   triggerNativeOrcaUi,
   updateBotModelConfig
 } from './bot-ops.ts'
@@ -504,8 +506,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.panels.handle('swarm.readChat', async (input) => {
       return toPlainJson(await readAgentChatHistory(input))
     }),
+    orca.panels.handle('swarm.readWorkerChat', async (input) => {
+      return toPlainJson(await readWorkerChatHistory(input))
+    }),
     orca.panels.handle('swarm.sendChat', async (input) => {
       const res = await sendAgentChatMessage(input)
+      if (res.ok) scheduleDebouncedRefresh(600)
+      return toPlainJson(res)
+    }),
+    orca.panels.handle('swarm.sendWorkerMessage', async (input) => {
+      const res = await sendWorkerMessage(input)
       if (res.ok) scheduleDebouncedRefresh(600)
       return toPlainJson(res)
     }),

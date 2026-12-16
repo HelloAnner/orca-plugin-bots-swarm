@@ -14,11 +14,14 @@ import {
   listAgentsAndModels,
   listOrcaRepos,
   prewarmCreateBotCaches,
+  parseWorkerReadTranscript,
   readAgentChatHistory,
   readBotSoulAndMemory,
+  readWorkerChatHistory,
   resetAllOpsCaches,
   resetComputerUseCache,
   saveBotSoulOrMemory,
+  sendWorkerMessage,
   triggerNativeOrcaUi,
   updateBotModelConfig,
   type OrcaCliRunner
@@ -395,5 +398,181 @@ describe('bot-ops: bilateral handshake, bot CRUD, chat, and computer-use fallbac
     assert.ok(!calls[1].includes('--worktree'))
     const purposeIdx = calls[1].indexOf('--purpose')
     assert.ok(calls[1][purposeIdx + 1].includes('关联项目：fx-agent'))
+  })
+
+  test('parseWorkerReadTranscript normalizes transcript messages, tool-calls, tool-results, reasoning, and ANSI terminal output', () => {
+    const parsed = parseWorkerReadTranscript({
+      source: 'transcript',
+      transcript: {
+        messages: [
+          {
+            role: 'user',
+            timestamp: 1700000001000,
+            blocks: [{ type: 'text', text: '请排查布局碰撞问题' }]
+          },
+          {
+            role: 'reasoning',
+            timestamp: 1700000002000,
+            blocks: [{ type: 'text', text: '先检查 layout.js 中的包围盒计算。' }]
+          },
+          {
+            role: 'assistant',
+            timestamp: 1700000003000,
+            blocks: [
+              { type: 'tool-call', callId: 'c1', name: 'read_file', input: { Path: '/repo/editor/layout.js' }, state: 'running' },
+              { type: 'tool-result', callId: 'c1', isError: false, output: 'ok' },
+              { type: 'tool-call', callId: 'c2', name: 'run_command', input: { CommandLine: 'npm test' }, exitCode: 1 },
+              { type: 'text', text: '已定位到碰撞边界并修复。' }
+            ]
+          }
+        ]
+      }
+    })
+
+    assert.equal(parsed.source, 'transcript')
+    assert.equal(parsed.entries.length, 5)
+    assert.equal(parsed.entries[0].kind, 'message')
+    assert.equal(parsed.entries[0].role, 'user')
+    assert.equal(parsed.entries[1].kind, 'reasoning')
+    assert.equal(parsed.entries[2].kind, 'tool')
+    assert.equal(parsed.entries[2].name, 'read_file')
+    assert.equal(parsed.entries[2].state, 'completed')
+    assert.ok(parsed.entries[2].detail?.includes('layout.js'))
+    assert.equal(parsed.entries[3].kind, 'tool')
+    assert.equal(parsed.entries[3].isError, true)
+    assert.equal(parsed.entries[4].kind, 'message')
+    assert.equal(parsed.entries[4].role, 'assistant')
+
+    const termParsed = parseWorkerReadTranscript({
+      source: 'terminal',
+      text: '\u001b[32mPASS\u001b[0m all 18 tests'
+    })
+    assert.equal(termParsed.source, 'terminal')
+    assert.equal(termParsed.entries.length, 1)
+    assert.ok(termParsed.entries[0].text?.includes('PASS all 18 tests'))
+    assert.ok(!termParsed.entries[0].text?.includes('\u001b'))
+  })
+
+  test('readWorkerChatHistory resolves worker-read, falls back to agent read / metadata, and computes replyMode accurately', async () => {
+    const calls: string[][] = []
+    const liveRunner: OrcaCliRunner = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'orchestration' && args[1] === 'worker-read') {
+        return {
+          ok: true,
+          data: {
+            source: 'transcript',
+            provider: 'antigravity',
+            status: { worker: 'working', liveness: 'live' },
+            archived: false,
+            transcript: {
+              messages: [
+                { role: 'user', blocks: [{ type: 'text', text: '优化自由拖动' }] },
+                { role: 'assistant', blocks: [{ type: 'text', text: '正在更新 `layout.js`。' }] }
+              ]
+            }
+          } as never
+        }
+      }
+      return { ok: false, error: 'unexpected' }
+    }
+
+    const liveRes = await readWorkerChatHistory(
+      { dispatchId: 'ctx_live_1', environment: '1002', isActive: true },
+      liveRunner
+    )
+    assert.equal(liveRes.ok, true)
+    assert.equal(liveRes.source, 'transcript')
+    assert.equal(liveRes.canReply, true)
+    assert.equal(liveRes.replyMode, 'dispatch')
+    assert.equal(liveRes.turnState, 'working')
+    assert.deepEqual(calls[0], ['orchestration', 'worker-read', '--dispatch', 'ctx_live_1', '--limit', '60', '--environment', '1002'])
+
+    // Released worker must be read-only
+    const releasedRunner: OrcaCliRunner = async () => ({
+      ok: true,
+      data: {
+        source: 'transcript',
+        provider: 'antigravity',
+        archived: true,
+        status: { worker: 'succeeded', terminal: 'released', liveness: 'exited' },
+        projection: { resource: { releaseState: 'released' } },
+        transcript: {
+          messages: [{ role: 'assistant', blocks: [{ type: 'text', text: '已完成全部验收。' }] }]
+        }
+      } as never
+    })
+    const releasedRes = await readWorkerChatHistory(
+      { dispatchId: 'ctx_done_1', orcaSessionId: 'sess-1', isActive: false },
+      releasedRunner
+    )
+    assert.equal(releasedRes.canReply, false)
+    assert.equal(releasedRes.replyMode, 'readonly')
+    assert.equal(releasedRes.turnState, 'done')
+
+    // Fallback to orca agent read when no dispatchId exists
+    const agentFallbackRunner: OrcaCliRunner = async (args) => {
+      if (args[0] === 'agent' && args[1] === 'read') {
+        return {
+          ok: true,
+          data: {
+            orcaSessionId: 'sess-only',
+            agent: 'codex',
+            state: 'done',
+            entries: [{ kind: 'message', role: 'assistant', text: 'Agent read recovered!' }]
+          } as never
+        }
+      }
+      return { ok: false, error: 'unexpected' }
+    }
+    const agentRes = await readWorkerChatHistory(
+      { orcaSessionId: 'sess-only', isActive: true },
+      agentFallbackRunner
+    )
+    assert.equal(agentRes.source, 'agent-read')
+    assert.equal(agentRes.entries[0].text, 'Agent read recovered!')
+    assert.equal(agentRes.replyMode, 'agent')
+
+    // Metadata synthesis fallback when CLI fails
+    const failRunner: OrcaCliRunner = async () => ({ ok: false, error: 'not found' })
+    const synthRes = await readWorkerChatHistory(
+      {
+        dispatchId: 'ctx_missing',
+        runObjective: '重构自动布局算法',
+        lastSummary: '已完成瀑布流与避让。',
+        state: 'done',
+        isActive: false
+      },
+      failRunner
+    )
+    assert.equal(synthRes.ok, true)
+    assert.equal(synthRes.source, 'fallback')
+    assert.equal(synthRes.entries.length, 2)
+    assert.equal(synthRes.entries[0].role, 'user')
+    assert.equal(synthRes.entries[1].role, 'assistant')
+  })
+
+  test('sendWorkerMessage routes active dispatches via orchestration send and session-only workers via agent send', async () => {
+    const calls: string[][] = []
+    const runner: OrcaCliRunner = async (args) => {
+      calls.push([...args])
+      return { ok: true, data: { messageId: 'msg-1', requestId: 'req-1' } as never }
+    }
+
+    const r1 = await sendWorkerMessage(
+      { dispatchId: 'ctx_77', environment: '1002', text: '补充一下表格单测', isActive: true },
+      runner
+    )
+    assert.equal(r1.ok, true)
+    assert.ok(calls[0].includes('orchestration'))
+    assert.ok(calls[0].includes('dispatch:ctx_77'))
+    assert.ok(calls[0].includes('--environment'))
+
+    const r2 = await sendWorkerMessage(
+      { orcaSessionId: 'sess-88', environment: 'local', text: '继续执行验证', isActive: true },
+      runner
+    )
+    assert.equal(r2.ok, true)
+    assert.deepEqual(calls[1], ['agent', 'send', 'sess-88', '继续执行验证'])
   })
 })

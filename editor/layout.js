@@ -20,6 +20,9 @@ export const WORKER_CHIP_H = 24
 export const SUBAGENT_CHIP_W = 141
 export const SUBAGENT_CHIP_H = 21
 
+export const DEFAULT_COLLISION_GAP_X = 28
+export const DEFAULT_COLLISION_GAP_Y = 24
+
 const TREE_TOP_GAP = 10
 
 // Calm monochrome Orca idle strokes; purposeful semantic ink only when actively calling
@@ -215,6 +218,163 @@ export function computeBotTreeFootprint(
   }
 }
 
+/**
+ * Exact canvas bounding box of a Bot including its full visible Chat/Worker/Subagent subtree.
+ */
+export function getBotBoundingBox(
+  bot,
+  pos,
+  expandedHistorySet = new Set(),
+  showSettledDefault = false,
+  viewStyle = 'card',
+  expandedChatsSet = new Set(),
+  hiddenChatIdsSet = new Set()
+) {
+  const m = getNodeMetrics(viewStyle)
+  const fp = computeBotTreeFootprint(
+    bot,
+    expandedHistorySet,
+    showSettledDefault,
+    viewStyle,
+    expandedChatsSet,
+    hiddenChatIdsSet
+  )
+  return {
+    key: bot.key,
+    x: Math.round(pos.x),
+    y: Math.round(pos.y),
+    width: Math.round(m.nodeW + fp.extraRight),
+    height: Math.round(m.nodeH + fp.extraHeight)
+  }
+}
+
+/**
+ * Pure iterative AABB collision avoidance engine.
+ * Protects `anchorKey` (e.g. dragged or freshly expanded Bot) while smoothly pushing
+ * intersecting neighbors (and cascading chain neighbors) apart with strict safety margins.
+ */
+export function resolveCollisions(positions, bots, options = {}) {
+  const {
+    anchorKey = null,
+    expandedHistorySet = new Set(),
+    showSettledDefault = false,
+    viewStyle = 'card',
+    expandedChatsSet = new Set(),
+    hiddenChatIdsSet = new Set(),
+    gapX = DEFAULT_COLLISION_GAP_X,
+    gapY = DEFAULT_COLLISION_GAP_Y,
+    maxIterations = 36
+  } = options
+
+  const out = {}
+  for (const [k, v] of Object.entries(positions || {})) {
+    if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) {
+      out[k] = { x: v.x, y: v.y }
+    }
+  }
+
+  const items = []
+  for (const bot of bots || []) {
+    const p = out[bot.key]
+    if (!p) continue
+    const box = getBotBoundingBox(
+      bot,
+      p,
+      expandedHistorySet,
+      showSettledDefault,
+      viewStyle,
+      expandedChatsSet,
+      hiddenChatIdsSet
+    )
+    items.push({ key: bot.key, width: box.width, height: box.height })
+  }
+
+  if (items.length < 2) {
+    for (const k of Object.keys(out)) {
+      out[k] = { x: Math.round(out[k].x), y: Math.round(out[k].y) }
+    }
+    return out
+  }
+
+  const anchorTarget = anchorKey && out[anchorKey] ? { x: out[anchorKey].x, y: out[anchorKey].y } : null
+  const anchorItem = anchorKey ? items.find((it) => it.key === anchorKey) || null : null
+
+  for (let iter = 0; iter < maxIterations; iter++) {
+    let movedAny = false
+
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i]
+      const pa = out[a.key]
+      for (let j = i + 1; j < items.length; j++) {
+        const b = items[j]
+        const pb = out[b.key]
+
+        const cax = pa.x + a.width / 2
+        const cay = pa.y + a.height / 2
+        const cbx = pb.x + b.width / 2
+        const cby = pb.y + b.height / 2
+
+        const dx = cbx - cax
+        const dy = cby - cay
+        const minDistX = (a.width + b.width) / 2 + gapX
+        const minDistY = (a.height + b.height) / 2 + gapY
+        const overlapX = minDistX - Math.abs(dx)
+        const overlapY = minDistY - Math.abs(dy)
+
+        if (overlapX <= 0.5 || overlapY <= 0.5) continue
+
+        movedAny = true
+        let shiftX = 0
+        let shiftY = 0
+
+        if (overlapX < overlapY * 0.92) {
+          const dirX = dx !== 0 ? Math.sign(dx) : i < j ? 1 : -1
+          shiftX = dirX * (overlapX + 0.5)
+        } else {
+          const dirY = dy !== 0 ? Math.sign(dy) : i < j ? 1 : -1
+          shiftY = dirY * (overlapY + 0.5)
+        }
+
+        if (a.key === anchorKey) {
+          pb.x += shiftX
+          pb.y += shiftY
+        } else if (b.key === anchorKey) {
+          pa.x -= shiftX
+          pa.y -= shiftY
+        } else if (anchorTarget && anchorItem) {
+          // Ripple chain pushes predominantly outward away from anchorKey
+          const ancX = anchorTarget.x + anchorItem.width / 2
+          const ancY = anchorTarget.y + anchorItem.height / 2
+          const distA = Math.hypot(cax - ancX, cay - ancY)
+          const distB = Math.hypot(cbx - ancX, cby - ancY)
+          const wB = distB >= distA ? 0.72 : 0.28
+          const wA = 1 - wB
+          pa.x -= shiftX * wA
+          pa.y -= shiftY * wA
+          pb.x += shiftX * wB
+          pb.y += shiftY * wB
+        } else {
+          pa.x -= shiftX * 0.5
+          pa.y -= shiftY * 0.5
+          pb.x += shiftX * 0.5
+          pb.y += shiftY * 0.5
+        }
+      }
+    }
+
+    if (!movedAny) break
+  }
+
+  for (const k of Object.keys(out)) {
+    out[k] = { x: Math.round(out[k].x), y: Math.round(out[k].y) }
+  }
+  if (anchorKey && anchorTarget) {
+    out[anchorKey] = { x: Math.round(anchorTarget.x), y: Math.round(anchorTarget.y) }
+  }
+
+  return out
+}
+
 function formatZoneTitle(groupKey, bots) {
   const first = bots[0]
   if (first && first.isLocal && groupKey === first.host) {
@@ -240,14 +400,15 @@ export function hasAnyNodeOverlap(
   expandedChatsSet = new Set(),
   hiddenChatIdsSet = new Set()
 ) {
-  const m = getNodeMetrics(viewStyle)
-  const pad = 8
+  const padX = 8
+  const padY = 8
   const rects = []
   for (const bot of bots) {
     const p = positions[bot.key]
     if (!p) continue
-    const fp = computeBotTreeFootprint(
+    const box = getBotBoundingBox(
       bot,
+      p,
       expandedHistorySet,
       showSettledDefault,
       viewStyle,
@@ -255,10 +416,10 @@ export function hasAnyNodeOverlap(
       hiddenChatIdsSet
     )
     rects.push({
-      x: p.x - pad,
-      y: p.y - pad,
-      w: m.nodeW + fp.extraRight + pad * 2,
-      h: m.nodeH + fp.extraHeight + pad * 2
+      x: box.x - padX,
+      y: box.y - padY,
+      w: box.width + padX * 2,
+      h: box.height + padY * 2
     })
   }
   for (let i = 0; i < rects.length; i++) {
@@ -269,9 +430,20 @@ export function hasAnyNodeOverlap(
   return false
 }
 
+function chooseZoneColumns(count, totalHeightSum, totalGroups) {
+  if (count <= 2) return 1
+  if (count === 3) {
+    // Balance 3-bot zones against neighboring multi-column host zones
+    return totalGroups >= 3 && totalHeightSum <= 560 ? 1 : 2
+  }
+  if (count <= 6) return 2
+  if (count <= 12) return 3
+  return 4
+}
+
 /**
- * Computes strictly aligned, row-height-aware grid coordinates grouped by host/domain,
- * plus clean translucent Auto Zone bounding boxes.
+ * Width-aware shortest-column masonry packing grouped by host/domain,
+ * followed by a final global collision-free pass and clean Auto Zone bounds.
  */
 export function computeAutoLayout(
   bots,
@@ -283,6 +455,8 @@ export function computeAutoLayout(
   hiddenChatIdsSet = new Set()
 ) {
   const m = getNodeMetrics(viewStyle)
+  const colGapX = viewStyle === 'card' ? 54 : 52
+  const masonryGapY = viewStyle === 'card' ? 36 : 40
   const byGroup = new Map()
   for (const bot of bots) {
     const grp = nodeDomains[bot.key] || bot.host || 'local'
@@ -300,14 +474,13 @@ export function computeAutoLayout(
     return 4
   }
 
-  const positions = {}
-  const autoZones = []
+  let positions = {}
   const groups = Array.from(byGroup.entries())
 
   let cursorX = 80
   const baseTopY = 96
 
-  for (const [grpKey, rawGrpBots] of groups) {
+  for (const [, rawGrpBots] of groups) {
     const grpBots = [...rawGrpBots].sort((a, b) => {
       const pa = priorityScore(a)
       const pb = priorityScore(b)
@@ -315,52 +488,79 @@ export function computeAutoLayout(
       return a.name.localeCompare(b.name)
     })
 
-    const cols = grpBots.length <= 3 ? 1 : grpBots.length <= 6 ? 2 : grpBots.length <= 12 ? 3 : 4
-    const rows = Math.ceil(grpBots.length / cols)
-    let curY = baseTopY + m.padTop
-    let maxZoneRight = cursorX + m.padX + m.nodeW
-
-    for (let r = 0; r < rows; r++) {
-      let maxRowHeight = m.nodeH
-      const rowBots = grpBots.slice(r * cols, (r + 1) * cols)
-
-      rowBots.forEach((bot, c) => {
-        const x = Math.round(cursorX + m.padX + c * m.colStep)
-        const y = Math.round(curY)
-        positions[bot.key] = { x, y }
-        const fp = computeBotTreeFootprint(
-          bot,
-          expandedHistorySet,
-          showSettledDefault,
-          viewStyle,
-          expandedChatsSet,
-          hiddenChatIdsSet
-        )
-        maxRowHeight = Math.max(maxRowHeight, m.nodeH + fp.extraHeight)
-        maxZoneRight = Math.max(maxZoneRight, x + m.nodeW + fp.extraRight)
-      })
-
-      curY += maxRowHeight + (r < rows - 1 ? m.minRowGap : 0)
-    }
-
-    const usedCols = Math.min(cols, grpBots.length)
-    const minZoneWidth = m.padX * 2 + (usedCols - 1) * m.colStep + m.nodeW
-    const zoneWidth = Math.max(minZoneWidth, maxZoneRight - cursorX + m.padX)
-    const zoneHeight = Math.max(176, curY - baseTopY + m.padBottom)
-
-    autoZones.push({
-      id: `zone:${grpKey}`,
-      key: grpKey,
-      title: formatZoneTitle(grpKey, grpBots),
-      count: grpBots.length,
-      x: Math.round(cursorX),
-      y: Math.round(baseTopY),
-      width: Math.round(zoneWidth),
-      height: Math.round(zoneHeight)
+    const sized = grpBots.map((bot) => {
+      const fp = computeBotTreeFootprint(
+        bot,
+        expandedHistorySet,
+        showSettledDefault,
+        viewStyle,
+        expandedChatsSet,
+        hiddenChatIdsSet
+      )
+      return {
+        bot,
+        width: Math.round(m.nodeW + fp.extraRight),
+        height: Math.round(m.nodeH + fp.extraHeight)
+      }
     })
 
+    const totalHeightSum = sized.reduce((acc, s) => acc + s.height + masonryGapY, 0)
+    const cols = Math.min(grpBots.length, chooseZoneColumns(grpBots.length, totalHeightSum, groups.length))
+
+    // Greedy shortest-column masonry assignment (compact vertical packing, zero wasted row holes)
+    const colBuckets = Array.from({ length: cols }, () => [])
+    const colHeights = new Array(cols).fill(0)
+    const colMaxWidths = new Array(cols).fill(m.nodeW)
+
+    for (const item of sized) {
+      let bestCol = 0
+      for (let c = 1; c < cols; c++) {
+        if (colHeights[c] < colHeights[bestCol]) bestCol = c
+      }
+      colBuckets[bestCol].push(item)
+      colHeights[bestCol] += item.height + masonryGapY
+      colMaxWidths[bestCol] = Math.max(colMaxWidths[bestCol], item.width)
+    }
+
+    // Width-aware column X coordinates so wide subtrees never crowd adjacent columns
+    let colCursorX = cursorX + m.padX
+    let maxZoneRight = colCursorX + m.nodeW
+
+    for (let c = 0; c < cols; c++) {
+      let curY = baseTopY + m.padTop
+      for (const item of colBuckets[c]) {
+        positions[item.bot.key] = { x: Math.round(colCursorX), y: Math.round(curY) }
+        maxZoneRight = Math.max(maxZoneRight, colCursorX + item.width)
+        curY += item.height + masonryGapY
+      }
+      colCursorX += colMaxWidths[c] + (c < cols - 1 ? colGapX : 0)
+    }
+
+    const zoneWidth = Math.max(m.nodeW + m.padX * 2, maxZoneRight - cursorX + m.padX)
     cursorX += zoneWidth + m.zoneGapX
   }
+
+  // Final mathematical safety pass: guarantee zero subtree overlap across the entire canvas
+  positions = resolveCollisions(positions, bots, {
+    expandedHistorySet,
+    showSettledDefault,
+    viewStyle,
+    expandedChatsSet,
+    hiddenChatIdsSet,
+    gapX: DEFAULT_COLLISION_GAP_X,
+    gapY: DEFAULT_COLLISION_GAP_Y
+  })
+
+  const autoZones = computeZonesAroundPositions(
+    bots,
+    positions,
+    nodeDomains,
+    expandedHistorySet,
+    showSettledDefault,
+    viewStyle,
+    expandedChatsSet,
+    hiddenChatIdsSet
+  )
 
   return { positions, autoZones }
 }

@@ -3,7 +3,8 @@ import type {
   EdgeRelationKind,
   GlobalLayoutState,
   SwarmSettings,
-  SwarmSnapshot
+  SwarmSnapshot,
+  WorkerChatHistoryResult
 } from './types.ts'
 
 export interface RepoEntry {
@@ -268,6 +269,28 @@ export interface ReadChatInput {
   limit?: number
 }
 
+export interface ReadWorkerChatInput {
+  dispatchId?: string | null
+  orcaSessionId?: string | null
+  environment?: string
+  limit?: number
+  title?: string
+  agent?: string
+  state?: string
+  isActive?: boolean
+  runObjective?: string | null
+  lastSummary?: string | null
+  note?: string | null
+}
+
+export interface SendWorkerMessageInput {
+  dispatchId?: string | null
+  orcaSessionId?: string | null
+  environment?: string
+  text: string
+  isActive?: boolean
+}
+
 export interface SendChatInput {
   chatId: string
   text: string
@@ -323,8 +346,16 @@ declare module 'orca' {
       input: ReadChatInput
       output: AgentChatHistoryResult
     }
+    'swarm.readWorkerChat': {
+      input: ReadWorkerChatInput
+      output: WorkerChatHistoryResult
+    }
     'swarm.sendChat': {
       input: SendChatInput
+      output: SendChatResult
+    }
+    'swarm.sendWorkerMessage': {
+      input: SendWorkerMessageInput
       output: SendChatResult
     }
     'swarm.answerNeedsYou': {

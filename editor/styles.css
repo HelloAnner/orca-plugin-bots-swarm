@@ -1,20 +1,20 @@
-/* Orca Native Design System Tokens (matching Orca.app client light & dark themes) */
+/* Orca Native Design System Tokens (binding host --orca-* variables first with clean fallbacks) */
 :root {
-  --bg: #fafafa;
+  --bg: var(--orca-background, #fafafa);
   --dot: #e2e2e2;
-  --card: #ffffff;
+  --card: var(--orca-card, #ffffff);
   --card-elevated: rgba(255, 255, 255, 0.92);
-  --muted: #f5f5f5;
-  --accent: #f2f2f2;
-  --fg: #0a0a0a;
+  --muted: var(--orca-muted, #f4f4f5);
+  --accent: var(--orca-accent, #f2f2f2);
+  --fg: var(--orca-foreground, #0a0a0a);
   --fg-secondary: #404040;
-  --muted-fg: #696969;
+  --muted-fg: var(--orca-muted-foreground, #696969);
   --faint-fg: #8c8c8c;
-  --primary: #171717;
-  --primary-fg: #fafafa;
-  --border: #e5e5e5;
+  --primary: var(--orca-primary, #171717);
+  --primary-fg: var(--orca-primary-foreground, #fafafa);
+  --border: var(--orca-border, #e5e5e5);
   --border-strong: #d4d4d4;
-  --radius: 10px;
+  --radius: var(--orca-radius, 10px);
   --radius-sm: 7px;
   --radius-lg: 14px;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px -2px rgba(0, 0, 0, 0.04);
@@ -32,9 +32,24 @@
   --sig-danger: #dc2626;
   --sig-danger-bg: #fef2f2;
   --sig-danger-border: #fecaca;
+  --orca-brand-amber: #f29b0d;
+  --orca-brand-amber-hover: #e08d07;
 
   --font-sans: var(--orca-font-sans, "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
   --font-mono: var(--orca-font-mono, "Geist Mono", "SF Mono", ui-monospace, Menlo, monospace);
+  --chat-font-size: 14px;
+}
+
+html[data-theme="light"] {
+  --bg: #fafafa;
+  --card: #ffffff;
+  --muted: #f4f4f5;
+  --accent: #f2f2f2;
+  --fg: #0a0a0a;
+  --muted-fg: #696969;
+  --primary: #171717;
+  --primary-fg: #fafafa;
+  --border: #e5e5e5;
 }
 
 html[data-theme="dark"],
@@ -68,15 +83,27 @@ html[data-theme="orca"].dark {
   --sig-danger-border: rgba(239, 68, 68, 0.3);
 }
 
+html[data-theme="orca"].dark {
+  --bg: var(--orca-background, #0a0a0a);
+  --card: var(--orca-card, #171717);
+  --muted: var(--orca-muted, #262626);
+  --accent: var(--orca-accent, #2e2e2e);
+  --fg: var(--orca-foreground, #f0f0f0);
+  --muted-fg: var(--orca-muted-foreground, #a3a3a3);
+  --primary: var(--orca-primary, #e5e5e5);
+  --primary-fg: var(--orca-primary-foreground, #171717);
+  --border: var(--orca-border, rgba(255, 255, 255, 0.09));
+}
+
 html[data-theme="orca"]:not(.dark) {
-  --bg: var(--orca-sidebar, #fafafa);
+  --bg: var(--orca-background, #fafafa);
   --card: var(--orca-card, #ffffff);
-  --muted: var(--orca-muted, #f5f5f5);
-  --accent: var(--orca-accent, #f5f5f5);
+  --muted: var(--orca-muted, #f4f4f5);
+  --accent: var(--orca-accent, #f2f2f2);
   --fg: var(--orca-foreground, #0a0a0a);
   --muted-fg: var(--orca-muted-foreground, #696969);
-  --primary: #171717;
-  --primary-fg: #fafafa;
+  --primary: var(--orca-primary, #171717);
+  --primary-fg: var(--orca-primary-foreground, #fafafa);
   --border: var(--orca-border, #e5e5e5);
 }
 
@@ -2150,290 +2177,103 @@ html[data-theme="orca"].dark .orca-token-tile {
   flex-shrink: 0;
 }
 
-/* ===== Centered Large Bot Chat & Config Modal ===== */
+/* ===== Centered Large Minimal Single-Chat & Worker Modal ===== */
 .orca-chat-backdrop {
   background: rgba(15, 23, 42, 0.28);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   z-index: 62;
-  padding: 20px;
+  padding: 18px;
 }
 
 .orca-chat-modal {
-  width: min(940px, 90vw);
-  height: min(760px, 86vh);
-  background: var(--card);
+  width: min(1140px, 94vw);
+  height: min(860px, 90vh);
+  background: var(--orca-background, var(--card));
   border: 1px solid var(--border);
   border-radius: 16px;
-  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.24), 0 4px 16px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.22), 0 4px 16px rgba(0, 0, 0, 0.06);
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   overflow: hidden;
   user-select: text;
 }
 
-.orca-chat-sidebar {
-  width: 248px;
-  flex-shrink: 0;
-  background: var(--bg);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.orca-chat-sb-bot {
-  padding: 16px 14px 13px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.orca-chat-sb-bot-top {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.orca-chat-sb-bot-name {
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--fg);
-  letter-spacing: -0.015em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.orca-chat-sb-bot-meta {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--muted-fg);
-}
-
-.orca-chat-sb-bot-bio {
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--muted-fg);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.orca-chat-sb-scroll {
-  flex: 1;
-  overflow-y: auto;
-  padding: 10px 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.orca-chat-sb-sec-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 5px 5px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--faint-fg);
-  text-transform: none;
-}
-
-.orca-chat-sb-new-btn {
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--fg-secondary);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  font-weight: 550;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
-}
-
-.orca-chat-sb-new-btn:hover {
-  border-color: var(--primary);
-  color: var(--fg);
-}
-
-.orca-chat-sb-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.orca-chat-sb-item {
-  width: 100%;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: 8px;
-  padding: 6.5px 7px 6.5px 8px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-  text-align: left;
-  color: var(--fg-secondary);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
-}
-
-.orca-chat-sb-item:hover {
-  background: var(--accent);
-  color: var(--fg);
-}
-
-.orca-chat-sb-item.is-active {
-  background: var(--card);
-  border-color: var(--border);
-  color: var(--fg);
-  font-weight: 550;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-}
-
-.orca-chat-sb-item-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.orca-chat-sb-item-time {
-  font-size: 10px;
-  font-family: var(--font-mono);
-  color: var(--faint-fg);
-  flex-shrink: 0;
-}
-
-.orca-chat-sb-del {
-  width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--faint-fg);
-  font-size: 12.5px;
-  line-height: 1;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.orca-chat-sb-item:hover .orca-chat-sb-del {
-  display: inline-flex;
-}
-
-.orca-chat-sb-item:hover .orca-chat-sb-item-time.has-del {
-  display: none;
-}
-
-.orca-chat-sb-del:hover {
-  background: var(--sig-danger-bg);
-  color: var(--sig-danger);
-}
-
-.orca-chat-sb-restore {
-  margin-top: 4px;
-  padding: 4px 8px;
-  border: none;
-  background: transparent;
-  color: var(--muted-fg);
-  font-size: 11px;
-  cursor: pointer;
-  text-align: left;
-  border-radius: 6px;
-}
-
-.orca-chat-sb-restore:hover {
-  background: var(--accent);
-  color: var(--fg);
-}
-
-.orca-chat-sb-footer {
-  padding: 10px;
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.orca-chat-sb-cfg-btn {
-  width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--fg-secondary);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
-}
-
-.orca-chat-sb-cfg-btn:hover,
-.orca-chat-sb-cfg-btn.is-active {
-  border-color: var(--primary);
-  color: var(--fg);
-  background: var(--card);
-}
-
-/* Right Spacious Main Chat Area */
-.orca-chat-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--card);
-}
-
 .orca-chat-topbar {
   height: 54px;
-  padding: 0 16px 0 22px;
+  padding: 0 18px 0 22px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   flex-shrink: 0;
+  background: var(--orca-background, var(--card));
 }
 
 .orca-chat-topbar-left {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.orca-chat-topbar-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
   flex: 1;
 }
 
 .orca-chat-topbar-title {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--fg);
   letter-spacing: -0.015em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-chat-context-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.orca-worker-subbar {
+  min-height: 34px;
+  padding: 4px 22px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--muted-fg);
+}
+
+.orca-worker-subbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.orca-worker-subbar-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2441,16 +2281,16 @@ html[data-theme="orca"].dark .orca-token-tile {
 
 .orca-chat-draft-title-input {
   flex: 1;
-  min-width: 160px;
-  max-width: 360px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 7px;
+  min-width: 180px;
+  max-width: 420px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   outline: none;
 }
@@ -2463,120 +2303,601 @@ html[data-theme="orca"].dark .orca-token-tile {
 .orca-chat-body {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 26px 24px;
+  padding: 26px 32px 24px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .orca-chat-stream {
   width: 100%;
-  max-width: 720px;
+  max-width: 820px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
+}
+
+.orca-chat-modal .orca-chat-messages {
+  gap: 18px;
 }
 
 .orca-chat-modal .orca-msg-user {
-  max-width: 82%;
-  padding: 10px 14px;
-  font-size: 13.5px;
-  line-height: 1.58;
-  border-radius: 14px 14px 4px 14px;
+  max-width: 76%;
+  padding: 10px 16px;
+  font-size: var(--chat-font-size, 14px);
+  line-height: 1.62;
+  border-radius: 18px 18px 4px 18px;
+  background: var(--orca-muted, var(--muted));
+  border: none;
+  color: var(--fg);
+}
+
+.orca-chat-modal .orca-msg-user.is-rich {
+  white-space: normal;
+  max-width: 84%;
+}
+
+.orca-chat-modal .orca-msg-user p { margin: 0 0 6px; }
+.orca-chat-modal .orca-msg-user p:last-child { margin-bottom: 0; }
+.orca-chat-modal .orca-msg-user code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.07);
+}
+
+html[data-theme="dark"] .orca-chat-modal .orca-msg-user,
+html[data-theme="orca"].dark .orca-chat-modal .orca-msg-user {
+  background: var(--orca-muted, #262626);
+  border: none;
+}
+
+html[data-theme="dark"] .orca-chat-modal .orca-msg-user code,
+html[data-theme="orca"].dark .orca-chat-modal .orca-msg-user code {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.orca-chat-modal .orca-msg-assistant-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
 }
 
 .orca-chat-modal .orca-msg-assistant {
-  font-size: 13.5px;
-  line-height: 1.68;
+  font-size: var(--chat-font-size, 14px);
+  line-height: 1.72;
+  color: var(--fg);
+  padding: 0;
 }
 
-.orca-chat-modal .orca-msg-assistant pre {
-  padding: 11px 14px;
-  font-size: 12px;
+.orca-msg-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--faint-fg);
+  opacity: 0.72;
+  transition: opacity 130ms ease;
+}
+
+.orca-msg-assistant-wrap:hover .orca-msg-foot {
+  opacity: 1;
+}
+
+.orca-msg-copy-btn {
+  border: none;
+  background: transparent;
+  color: var(--faint-fg);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.orca-msg-copy-btn:hover {
+  background: var(--muted);
+  color: var(--fg);
+}
+
+.orca-msg-copy-btn.is-copied {
+  color: var(--sig-live);
+}
+
+.orca-chat-modal .orca-msg-assistant code {
+  font-size: 12.5px;
+  padding: 1.5px 5px;
+}
+
+/* Rich CommonMark / GFM Markdown Styles */
+.orca-chat-modal .orca-md-h1 { font-size: 18px; font-weight: 680; margin: 16px 0 8px; letter-spacing: -0.02em; line-height: 1.35; }
+.orca-chat-modal .orca-md-h2 { font-size: 16px; font-weight: 650; margin: 14px 0 7px; letter-spacing: -0.015em; line-height: 1.38; }
+.orca-chat-modal .orca-md-h3 { font-size: 14.5px; font-weight: 620; margin: 12px 0 5px; line-height: 1.42; }
+.orca-chat-modal .orca-md-h4 { font-size: 13.5px; font-weight: 600; margin: 10px 0 4px; color: var(--fg-secondary); }
+.orca-msg-assistant > :first-child,
+.orca-msg-user > :first-child { margin-top: 0; }
+.orca-msg-assistant > :last-child,
+.orca-msg-user > :last-child { margin-bottom: 0; }
+
+.orca-md-hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+
+.orca-md-quote {
+  margin: 10px 0;
+  padding: 8px 14px;
+  border-left: 3px solid var(--border-strong);
+  background: var(--bg);
+  border-radius: 0 8px 8px 0;
+  color: var(--fg-secondary);
+}
+
+.orca-md-quote p { margin: 0 0 6px; }
+.orca-md-quote p:last-child { margin-bottom: 0; }
+
+.orca-chat-modal .orca-md-list {
+  margin: 6px 0 10px;
+  padding-left: 22px;
+}
+
+.orca-chat-modal .orca-md-list .orca-md-list {
+  margin: 4px 0 4px;
+}
+
+.orca-chat-modal .orca-md-list li {
+  margin-bottom: 4px;
+  line-height: 1.64;
+}
+
+.orca-md-task-item {
+  list-style: none;
+  margin-left: -18px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.orca-md-checkbox {
+  width: 15px;
+  height: 15px;
+  margin-top: 3px;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.orca-md-checkbox.is-checked {
+  background: var(--sig-live);
+  border-color: var(--sig-live);
+}
+
+.orca-md-table-wrap {
+  margin: 10px 0 12px;
+  overflow-x: auto;
   border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
 }
 
-/* Collapsible Tool-Call Capsule */
-.orca-tool-collapse {
+.orca-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.orca-md-table th {
+  background: var(--bg);
+  color: var(--fg-secondary);
+  font-weight: 600;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.orca-md-table td {
+  padding: 7.5px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  vertical-align: top;
+}
+
+.orca-md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.orca-md-table tbody tr:nth-child(even) td {
+  background: rgba(15, 23, 42, 0.014);
+}
+
+html[data-theme="dark"] .orca-md-table tbody tr:nth-child(even) td,
+html[data-theme="orca"].dark .orca-md-table tbody tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.orca-md-code-block {
+  margin: 10px 0 12px;
+  border-radius: 10px;
   border: 1px solid var(--border);
-  border-radius: 9px;
   background: var(--bg);
   overflow: hidden;
 }
 
-.orca-tool-collapse summary {
-  padding: 6px 10px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--muted-fg);
-  cursor: pointer;
+.orca-md-code-head {
+  height: 32px;
+  padding: 0 10px 0 13px;
+  border-bottom: 1px solid var(--border);
+  background: var(--muted);
   display: flex;
   align-items: center;
-  gap: 6px;
-  list-style: none;
-  user-select: none;
+  justify-content: space-between;
 }
 
-.orca-tool-collapse summary::-webkit-details-marker {
+.orca-md-code-lang {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--muted-fg);
+  text-transform: lowercase;
+}
+
+.orca-md-copy-btn {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--fg-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: border-color 100ms ease, color 100ms ease, background 100ms ease;
+}
+
+.orca-md-copy-btn:hover {
+  border-color: var(--primary);
+  color: var(--fg);
+}
+
+.orca-md-copy-btn.is-copied {
+  border-color: rgba(16, 185, 129, 0.4);
+  background: var(--sig-live-soft);
+  color: var(--sig-live);
+}
+
+.orca-md-code-block pre {
+  margin: 0 !important;
+  padding: 12px 14px !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+}
+
+.orca-md-link {
+  color: var(--sig-call);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.orca-md-file-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+}
+
+/* Collapsible Tool-Call, System Noise & Reasoning Lines (Orca Native Minimalist Disclosure) */
+.orca-tool-collapse,
+.orca-sys-collapse,
+.orca-thought-collapse {
+  border: none;
+  background: transparent;
+  overflow: visible;
+}
+
+.orca-tool-collapse summary,
+.orca-sys-collapse summary,
+.orca-thought-collapse summary {
+  padding: 3px 0;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--muted-fg);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  list-style: none;
+  user-select: none;
+  transition: color 110ms ease;
+}
+
+.orca-tool-collapse summary:hover,
+.orca-sys-collapse summary:hover,
+.orca-thought-collapse summary:hover {
+  color: var(--fg);
+}
+
+.orca-tool-collapse summary::-webkit-details-marker,
+.orca-sys-collapse summary::-webkit-details-marker,
+.orca-thought-collapse summary::-webkit-details-marker {
   display: none;
 }
 
-.orca-tool-collapse summary::before {
-  content: '▸';
-  font-size: 10px;
+.orca-tool-collapse summary::after,
+.orca-sys-collapse summary::after,
+.orca-thought-collapse summary::after {
+  content: '›';
+  font-size: 13px;
+  line-height: 1;
+  color: var(--faint-fg);
   transition: transform 120ms ease;
 }
 
-.orca-tool-collapse[open] summary::before {
+.orca-tool-collapse[open] summary::after,
+.orca-sys-collapse[open] summary::after,
+.orca-thought-collapse[open] summary::after {
   transform: rotate(90deg);
 }
 
 .orca-tool-collapse-body {
-  padding: 6px 10px 9px;
-  border-top: 1px solid var(--border);
+  margin: 5px 0 4px 3px;
+  padding: 4px 0 4px 12px;
+  border-left: 1.5px solid var(--border);
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 5px;
 }
 
+.orca-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-secondary);
+}
+
+.orca-tool-row.is-err {
+  color: var(--sig-danger);
+}
+
+.orca-tool-row-detail {
+  color: var(--faint-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.orca-sys-collapse-body,
+.orca-thought-collapse-body {
+  margin: 5px 0 4px 3px;
+  padding: 8px 12px;
+  border-left: 1.5px solid var(--border);
+  border-radius: 0 8px 8px 0;
+  background: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Orca Native Floating Rounded Composer Card */
 .orca-chat-composer-lg {
-  padding: 12px 24px 16px;
-  border-top: 1px solid var(--border);
-  background: var(--card);
+  padding: 6px 28px 18px;
+  border-top: none;
+  background: transparent;
   flex-shrink: 0;
 }
 
 .orca-chat-composer-inner {
-  max-width: 720px;
+  max-width: 820px;
+  width: 100%;
   margin: 0 auto;
+}
+
+.orca-native-composer-card {
+  background: var(--orca-card, var(--card));
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 2px 14px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  padding: 12px 14px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.orca-chat-composer-lg .orca-composer-box {
-  padding: 9px 10px 9px 14px;
-  border-radius: 12px;
-  align-items: flex-end;
+.orca-native-composer-card:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.08), 0 0 0 3px rgba(148, 163, 184, 0.1);
+}
+
+html[data-theme="dark"] .orca-native-composer-card,
+html[data-theme="orca"].dark .orca-native-composer-card {
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.36);
+}
+
+.orca-native-composer-input {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--chat-font-size, 14px);
+  line-height: 1.55;
+  resize: none;
+  outline: none;
+  min-height: 38px;
+  max-height: 180px;
+  padding: 0 2px;
+}
+
+.orca-native-composer-input::placeholder {
+  color: var(--faint-fg);
+}
+
+.orca-native-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
+  padding-top: 2px;
 }
 
-.orca-chat-composer-lg .orca-composer-input {
-  font-size: 13.5px;
-  min-height: 28px;
-  max-height: 150px;
+.orca-native-composer-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.orca-composer-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-fg);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.orca-composer-meta-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sig-live);
+}
+
+.orca-native-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.orca-composer-kbd-hint {
+  font-size: 11px;
+  color: var(--faint-fg);
+}
+
+.orca-composer-send-circle {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: var(--orca-brand-amber, #f29b0d);
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(242, 155, 13, 0.3);
+  transition: background 110ms ease, transform 100ms ease, opacity 110ms ease;
+}
+
+.orca-composer-send-circle:hover:not(:disabled) {
+  background: var(--orca-brand-amber-hover, #e08d07);
+  transform: translateY(-0.5px);
+}
+
+.orca-composer-send-circle:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.orca-composer-send-circle:disabled {
+  background: var(--muted);
+  color: var(--faint-fg);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.orca-readonly-footer {
+  padding: 12px 24px;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-fg);
+  flex-shrink: 0;
 }
 
 .orca-chat-empty-draft {
-  margin: 40px auto;
-  max-width: 440px;
+  margin: 48px auto;
+  max-width: 460px;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
   color: var(--muted-fg);
+}
+
+/* ===== Live Drag Avoidance Smooth Transitions ===== */
+.orca-viewport.is-dragging-bot .orca-bot-card:not(.is-dragging),
+.orca-viewport.is-dragging-bot .orca-bot-token:not(.is-dragging),
+.orca-viewport.is-dragging-bot .orca-chat-chip:not(.is-dragging),
+.orca-viewport.is-dragging-bot .orca-chat-more-chip:not(.is-dragging),
+.orca-viewport.is-dragging-bot .orca-worker-chip:not(.is-dragging),
+.orca-viewport.is-dragging-bot .orca-subagent-pill:not(.is-dragging) {
+  transition: left 180ms cubic-bezier(0.22, 1, 0.36, 1), top 180ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.orca-bot-card.is-dragging,
+.orca-bot-token.is-dragging {
+  transition: none !important;
+  z-index: 30;
+  cursor: grabbing;
+}
+
+.orca-bot-card.is-dragging {
+  border-color: var(--primary);
+  box-shadow: 0 14px 36px -6px rgba(0, 0, 0, 0.18), 0 0 0 2px rgba(23, 23, 23, 0.14);
+}
+
+.orca-chat-chip.is-dragging,
+.orca-chat-more-chip.is-dragging,
+.orca-worker-chip.is-dragging,
+.orca-subagent-pill.is-dragging {
+  transition: none !important;
+  z-index: 29;
 }
 
 /* ===== Quick New Chat & Delete Chat Modals ===== */
