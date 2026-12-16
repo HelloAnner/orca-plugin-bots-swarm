@@ -584,6 +584,13 @@ function applyCollisionAvoidance(anchorKey, basePositions = null) {
   })
 }
 
+function getBotZoneKey(botKey) {
+  if (!botKey) return null
+  const bot = findBot(botKey)
+  if (!bot) return state.layout.nodeDomains?.[botKey] || null
+  return state.layout.nodeDomains?.[bot.key] || bot.host || 'local'
+}
+
 function setDraggingClasses(dragKey, active) {
   el.viewport.classList.toggle('is-dragging-bot', Boolean(active))
   const nodes = el.nodesLayer.querySelectorAll(
@@ -598,13 +605,65 @@ function setDraggingClasses(dragKey, active) {
       node.dataset.subagentBot
     node.classList.toggle('is-dragging', Boolean(active && owner === dragKey))
   })
+  const dragZoneKey = active ? getBotZoneKey(dragKey) : null
+  el.groupsLayer.querySelectorAll('.orca-auto-zone[data-auto-zone-key]').forEach((zoneEl) => {
+    zoneEl.classList.toggle(
+      'is-expanding',
+      Boolean(active && dragZoneKey && zoneEl.dataset.autoZoneKey === dragZoneKey)
+    )
+  })
+}
+
+function bindCustomGroupEvents() {
+  // Custom group frame controls (idempotent across in-place zone patches)
+  el.groupsLayer.querySelectorAll('[data-group-drag]').forEach((hdr) => {
+    if (hdr.dataset.groupBound) return
+    hdr.dataset.groupBound = '1'
+    hdr.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) return
+      e.stopPropagation()
+      const g = state.layout.groups.find((x) => x.id === hdr.dataset.groupDrag)
+      if (g) state.drag = { kind: 'group-move', id: g.id, startClientX: e.clientX, startClientY: e.clientY, origX: g.x, origY: g.y, moved: false }
+    })
+  })
+  el.groupsLayer.querySelectorAll('[data-group-resize]').forEach((handle) => {
+    if (handle.dataset.groupBound) return
+    handle.dataset.groupBound = '1'
+    handle.addEventListener('mousedown', (e) => {
+      e.stopPropagation()
+      const g = state.layout.groups.find((x) => x.id === handle.dataset.groupResize)
+      if (g) state.drag = { kind: 'group-resize', id: g.id, startClientX: e.clientX, startClientY: e.clientY, origW: g.width, origH: g.height, moved: false }
+    })
+  })
+  el.groupsLayer.querySelectorAll('[data-group-rename]').forEach((span) => {
+    if (span.dataset.groupBound) return
+    span.dataset.groupBound = '1'
+    span.addEventListener('dblclick', (e) => {
+      e.stopPropagation()
+      const g = state.layout.groups.find((x) => x.id === span.dataset.groupRename)
+      if (!g) return
+      const next = window.prompt('分组名称', g.title)
+      if (next && next.trim()) { g.title = next.trim().slice(0, 60); persistLayoutDebounced(); renderCanvas() }
+    })
+  })
+  el.groupsLayer.querySelectorAll('[data-group-del]').forEach((btn) => {
+    if (btn.dataset.groupBound) return
+    btn.dataset.groupBound = '1'
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      state.layout.groups = state.layout.groups.filter((g) => g.id !== btn.dataset.groupDel)
+      persistLayoutDebounced()
+      renderCanvas()
+    })
+  })
 }
 
 function renderZonesAndEdges(bots, mergedEdges, satellites) {
   const { expandedHistorySet, expandedChatsSet, hiddenChatIdsSet } = getExpandedSets()
   const { branchLinks, obstacles } = satellites
 
-  // 1. Auto Host/Domain Zone Containers + Custom User Group Frames
+  // 1. Auto Host/Domain Zone Containers (passive visual overlay, auto-expanding live in-place)
+  //    + Custom User Group Frames
   const autoZones = state.showAutoZones
     ? computeZonesAroundPositions(
         bots,
@@ -618,21 +677,60 @@ function renderZonesAndEdges(bots, mergedEdges, satellites) {
       )
     : []
 
-  const autoZoneHtml = autoZones
-    .map(
-      (z) => `
-      <div class="orca-auto-zone" style="left:${z.x}px;top:${z.y}px;width:${z.width}px;height:${z.height}px">
+  const activeDragZoneKey =
+    state.drag?.kind === 'bot' && state.drag.dragStarted ? getBotZoneKey(state.drag.key) : null
+  const customGroups = state.layout.groups || []
+  const existingAutoZoneEls = Array.from(el.groupsLayer.querySelectorAll('.orca-auto-zone[data-auto-zone-key]'))
+  const existingCustomGroupEls = Array.from(el.groupsLayer.querySelectorAll('.orca-group-frame[data-group-id]'))
+  const autoZoneMap = new Map(existingAutoZoneEls.map((node) => [node.dataset.autoZoneKey, node]))
+  const customGroupMap = new Map(existingCustomGroupEls.map((node) => [node.dataset.groupId, node]))
+
+  const canPatchGroupsLayer =
+    el.groupsLayer.children.length === autoZones.length + customGroups.length &&
+    existingAutoZoneEls.length === autoZones.length &&
+    existingCustomGroupEls.length === customGroups.length &&
+    autoZones.every((z) => autoZoneMap.has(z.key)) &&
+    customGroups.every((g) => customGroupMap.has(g.id))
+
+  if (canPatchGroupsLayer) {
+    for (const z of autoZones) {
+      const zoneEl = autoZoneMap.get(z.key)
+      zoneEl.style.left = `${z.x}px`
+      zoneEl.style.top = `${z.y}px`
+      zoneEl.style.width = `${z.width}px`
+      zoneEl.style.height = `${z.height}px`
+      zoneEl.classList.toggle('is-expanding', Boolean(activeDragZoneKey && z.key === activeDragZoneKey))
+      const titleEl = zoneEl.querySelector('.orca-zone-title')
+      if (titleEl && titleEl.textContent !== z.title) titleEl.textContent = z.title
+      const countEl = zoneEl.querySelector('.orca-zone-count')
+      const nextCount = String(z.count)
+      if (countEl && countEl.textContent !== nextCount) countEl.textContent = nextCount
+    }
+    for (const g of customGroups) {
+      const grpEl = customGroupMap.get(g.id)
+      grpEl.style.left = `${g.x}px`
+      grpEl.style.top = `${g.y}px`
+      grpEl.style.width = `${g.width}px`
+      grpEl.style.height = `${g.height}px`
+      const renameEl = grpEl.querySelector('[data-group-rename]')
+      if (renameEl && renameEl.textContent !== g.title) renameEl.textContent = g.title
+    }
+  } else {
+    const autoZoneHtml = autoZones
+      .map(
+        (z) => `
+      <div class="orca-auto-zone${activeDragZoneKey && z.key === activeDragZoneKey ? ' is-expanding' : ''}" data-auto-zone-key="${esc(z.key)}" style="left:${z.x}px;top:${z.y}px;width:${z.width}px;height:${z.height}px">
         <div class="orca-zone-badge">
-          <span>${esc(z.title)}</span>
+          <span class="orca-zone-title">${esc(z.title)}</span>
           <span class="orca-zone-count">${z.count}</span>
         </div>
       </div>`
-    )
-    .join('')
+      )
+      .join('')
 
-  const customGroupHtml = (state.layout.groups || [])
-    .map(
-      (g) => `
+    const customGroupHtml = customGroups
+      .map(
+        (g) => `
       <div class="orca-group-frame" data-group-id="${esc(g.id)}"
         style="left:${g.x}px;top:${g.y}px;width:${g.width}px;height:${g.height}px">
         <div class="orca-group-header" data-group-drag="${esc(g.id)}">
@@ -641,10 +739,12 @@ function renderZonesAndEdges(bots, mergedEdges, satellites) {
         </div>
         <div class="orca-group-resize" data-group-resize="${esc(g.id)}"></div>
       </div>`
-    )
-    .join('')
+      )
+      .join('')
 
-  el.groupsLayer.innerHTML = `${autoZoneHtml}${customGroupHtml}`
+    el.groupsLayer.innerHTML = `${autoZoneHtml}${customGroupHtml}`
+    bindCustomGroupEvents()
+  }
 
   // 2. SVG Edges & Tree Branches
   const svgParts = []
@@ -4577,39 +4677,7 @@ function bindCanvasEvents() {
     h.addEventListener('click', (e) => { e.stopPropagation(); selectEdge(h.dataset.edgeId) })
   })
 
-  // Custom group frame controls
-  el.groupsLayer.querySelectorAll('[data-group-drag]').forEach((hdr) => {
-    hdr.addEventListener('mousedown', (e) => {
-      if (e.target.closest('button')) return
-      e.stopPropagation()
-      const g = state.layout.groups.find((x) => x.id === hdr.dataset.groupDrag)
-      if (g) state.drag = { kind: 'group-move', id: g.id, startClientX: e.clientX, startClientY: e.clientY, origX: g.x, origY: g.y, moved: false }
-    })
-  })
-  el.groupsLayer.querySelectorAll('[data-group-resize]').forEach((handle) => {
-    handle.addEventListener('mousedown', (e) => {
-      e.stopPropagation()
-      const g = state.layout.groups.find((x) => x.id === handle.dataset.groupResize)
-      if (g) state.drag = { kind: 'group-resize', id: g.id, startClientX: e.clientX, startClientY: e.clientY, origW: g.width, origH: g.height, moved: false }
-    })
-  })
-  el.groupsLayer.querySelectorAll('[data-group-rename]').forEach((span) => {
-    span.addEventListener('dblclick', (e) => {
-      e.stopPropagation()
-      const g = state.layout.groups.find((x) => x.id === span.dataset.groupRename)
-      if (!g) return
-      const next = window.prompt('分组名称', g.title)
-      if (next && next.trim()) { g.title = next.trim().slice(0, 60); persistLayoutDebounced(); renderCanvas() }
-    })
-  })
-  el.groupsLayer.querySelectorAll('[data-group-del]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation()
-      state.layout.groups = state.layout.groups.filter((g) => g.id !== btn.dataset.groupDel)
-      persistLayoutDebounced()
-      renderCanvas()
-    })
-  })
+  bindCustomGroupEvents()
 }
 
 function completeManualWire(sourceKey, targetKey) {
