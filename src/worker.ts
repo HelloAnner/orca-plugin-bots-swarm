@@ -4,12 +4,18 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import {
   answerNeedsYouItem,
   buildBilateralEdgeMessages,
-  checkComputerUseStatus,
+  createBotChat,
   createBotViaOfficialCli,
+  deleteBotChat,
   deliverBilateralEdgeHandshake,
+  getCachedComputerUseStatus,
+  getPrewarmedAgentsSnapshot,
+  getPrewarmedReposSnapshot,
   listAgentsAndModels,
   listBotMcpTools,
+  listOrcaRepos,
   mutateBotMcpTool,
+  prewarmCreateBotCaches,
   readAgentChatHistory,
   readBotSoulAndMemory,
   saveBotSoulOrMemory,
@@ -109,9 +115,23 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let currentLayout: GlobalLayoutState = createEmptyLayout()
   let latestSnapshot: SwarmSnapshot | null = null
   let latestAvatarMap: Record<string, string> = {}
+  let latestMascotIds: string[] = []
   let refreshInFlight: Promise<SwarmSnapshot> | null = null
+  let prewarmInFlight: Promise<void> | null = null
   let leftSidebarCollapsedBySwarm = false
   let lastCanvasWorkspaceId: string | null = null
+
+  function triggerBackgroundPrewarm(envNames: readonly string[]): void {
+    if (workerDisposed || disableAutoCollectForTest || prewarmInFlight) return
+    const task = prewarmCreateBotCaches(envNames)
+      .catch((err) => {
+        orca.log(`background prewarm failed: ${String(err)}`)
+      })
+      .finally(() => {
+        if (prewarmInFlight === task) prewarmInFlight = null
+      })
+    prewarmInFlight = task
+  }
 
   async function loadSettings(): Promise<SwarmSettings> {
     try {
@@ -179,7 +199,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   async function refreshSnapshot(force = false): Promise<SwarmSnapshot> {
     if (refreshInFlight && !force) return refreshInFlight
     const task = (async () => {
-      const { snapshot, avatarMap } = await collectSwarmSnapshot({
+      const { snapshot, avatarMap, mascotIds } = await collectSwarmSnapshot({
         settings: currentSettings,
         liveAgentPatches: Array.from(liveAgentPatches.values()),
         hookSubagents: Array.from(hookSubagents.values())
@@ -188,9 +208,15 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       const cleanSnap = toPlainJson(snapshot)
       latestSnapshot = cleanSnap
       latestAvatarMap = { ...latestAvatarMap, ...avatarMap }
+      if (mascotIds.length > 0) latestMascotIds = mascotIds
       // `cleanSnap` carries only lightweight avatarKey (zero base64 blobs), staying well under 30 KiB!
       orca.panels.post('swarm.snapshot', cleanSnap)
       await updateStatusBar(cleanSnap)
+      // Non-blocking background prewarm of agents/models/repos/computerUse (5-min TTL)
+      const reachableEnvs = cleanSnap.environments
+        .filter((e) => e.reachable)
+        .map((e) => (e.isLocal ? 'local' : e.name))
+      triggerBackgroundPrewarm(reachableEnvs)
       return cleanSnap
     })()
 
@@ -414,15 +440,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   // Register Panel & Editor RPC handlers (all outputs normalized via toPlainJson to satisfy Orca's strict JSON IPC)
   disposables.push(
     orca.panels.handle('swarm.getBootstrap', async (input) => {
-      const [snapshot, computerUse] = await Promise.all([
-        latestSnapshot && !input?.forceRefresh ? Promise.resolve(latestSnapshot) : refreshSnapshot(true),
-        checkComputerUseStatus()
-      ])
-      // Only include the deduplicated avatars actually referenced by the current bots
+      const snapshot =
+        latestSnapshot && !input?.forceRefresh ? latestSnapshot : await refreshSnapshot(true)
+      const computerUse = getCachedComputerUseStatus()
+      const reachableEnvs = snapshot.environments
+        .filter((e) => e.reachable)
+        .map((e) => (e.isLocal ? 'local' : e.name))
+      triggerBackgroundPrewarm(reachableEnvs)
+
+      // Only include the deduplicated avatars actually referenced by the current bots (plus 1 default mascot)
       const usedAvatars: Record<string, string> = {}
       for (const bot of snapshot.bots) {
         if (bot.avatarKey && latestAvatarMap[bot.avatarKey]) {
           usedAvatars[bot.avatarKey] = latestAvatarMap[bot.avatarKey]
+        }
+      }
+      if (latestMascotIds.length > 0) {
+        const defMascot = latestMascotIds.find((k) => k === 'mascot:O1') || latestMascotIds[0]
+        if (defMascot && latestAvatarMap[defMascot]) {
+          usedAvatars[defMascot] = latestAvatarMap[defMascot]
         }
       }
       return toPlainJson({
@@ -430,7 +466,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         layout: currentLayout,
         settings: currentSettings,
         computerUse,
-        avatars: usedAvatars
+        avatars: usedAvatars,
+        mascotIds: latestMascotIds,
+        prewarmedAgents: getPrewarmedAgentsSnapshot(),
+        prewarmedRepos: getPrewarmedReposSnapshot()
       })
     }),
     orca.panels.handle('swarm.refresh', async () => {
@@ -507,9 +546,22 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.panels.handle('swarm.listAgentsAndModels', async (input) => {
       return toPlainJson(await listAgentsAndModels(input))
     }),
+    orca.panels.handle('swarm.listRepos', async (input) => {
+      return toPlainJson(await listOrcaRepos(input))
+    }),
     orca.panels.handle('swarm.createBotOffer', async (input) => {
       const res = await createBotViaOfficialCli(input)
       if (res.ok) scheduleDebouncedRefresh(1200)
+      return toPlainJson(res)
+    }),
+    orca.panels.handle('swarm.createBotChat', async (input) => {
+      const res = await createBotChat(input)
+      if (res.ok) scheduleDebouncedRefresh(500)
+      return toPlainJson(res)
+    }),
+    orca.panels.handle('swarm.deleteBotChat', async (input) => {
+      const res = await deleteBotChat(input)
+      if (res.deleted) scheduleDebouncedRefresh(700)
       return toPlainJson(res)
     }),
     orca.panels.handle('swarm.updateBotConfig', async (input) => {
@@ -631,11 +683,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   if (!disableAutoCollectForTest) {
     restartPollLoop()
 
-    // Initial non-blocking snapshot collection (cancellable on quick deactivate)
+    // Initial non-blocking snapshot collection + cache prewarm (cancellable on quick deactivate)
     if (initialRefreshTimer) clearTimeout(initialRefreshTimer)
     initialRefreshTimer = setTimeout(() => {
       initialRefreshTimer = null
       if (workerDisposed) return
+      triggerBackgroundPrewarm(['local'])
       void refreshSnapshot(true).catch((err) => {
         orca.log(`initial snapshot failed: ${String(err)}`)
       })

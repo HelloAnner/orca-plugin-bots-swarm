@@ -305,7 +305,9 @@ export function createEmptyLayout(): GlobalLayoutState {
     nodeDomains: {},
     nodeColors: {},
     nodeAvatars: {},
-    expandedHistoryBots: []
+    expandedHistoryBots: [],
+    expandedChatsBots: [],
+    hiddenChatIds: []
   }
 }
 
@@ -412,6 +414,14 @@ export function normalizeLayout(raw: unknown): GlobalLayoutState {
     ? Array.from(new Set(obj.expandedHistoryBots.filter((x): x is string => typeof x === 'string')))
     : []
 
+  const expandedChatsBots: string[] = Array.isArray(obj.expandedChatsBots)
+    ? Array.from(new Set(obj.expandedChatsBots.filter((x): x is string => typeof x === 'string')))
+    : []
+
+  const hiddenChatIds: string[] = Array.isArray(obj.hiddenChatIds)
+    ? Array.from(new Set(obj.hiddenChatIds.filter((x): x is string => typeof x === 'string')))
+    : []
+
   return {
     version: 1,
     updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
@@ -422,7 +432,9 @@ export function normalizeLayout(raw: unknown): GlobalLayoutState {
     nodeDomains,
     nodeColors,
     nodeAvatars,
-    expandedHistoryBots
+    expandedHistoryBots,
+    expandedChatsBots,
+    hiddenChatIds
   }
 }
 
@@ -480,6 +492,27 @@ function mergeRecordByKey<T>(
   return out
 }
 
+function mergeStringSet(
+  base: readonly string[] | undefined,
+  outside: readonly string[] | undefined,
+  mine: readonly string[] | undefined
+): string[] {
+  const bSet = new Set(base ?? [])
+  const oSet = new Set(outside ?? [])
+  const mSet = new Set(mine ?? [])
+  const all = new Set<string>([...oSet, ...mSet])
+  const out: string[] = []
+  for (const id of all) {
+    const inB = bSet.has(id)
+    const inO = oSet.has(id)
+    const inM = mSet.has(id)
+    if (inO && inM) out.push(id)
+    else if (inM && !inO && !inB) out.push(id)
+    else if (inO && !inM && !inB) out.push(id)
+  }
+  return out
+}
+
 export function mergeLayouts(
   base: GlobalLayoutState,
   outside: GlobalLayoutState,
@@ -496,19 +529,34 @@ export function mergeLayouts(
     nodeDomains: mergeRecordByKey(base.nodeDomains, outside.nodeDomains, mine.nodeDomains),
     nodeColors: mergeRecordByKey(base.nodeColors, outside.nodeColors, mine.nodeColors),
     nodeAvatars: mergeRecordByKey(base.nodeAvatars, outside.nodeAvatars, mine.nodeAvatars),
-    expandedHistoryBots: Array.from(expandedSet)
+    expandedHistoryBots: Array.from(expandedSet),
+    expandedChatsBots: mergeStringSet(base.expandedChatsBots, outside.expandedChatsBots, mine.expandedChatsBots),
+    hiddenChatIds: mergeStringSet(base.hiddenChatIds, outside.hiddenChatIds, mine.hiddenChatIds)
   }
 }
 
 export interface CorrelatedSwarmResult {
   snapshot: SwarmSnapshot
   avatarMap: Record<string, string>
+  mascotIds: string[]
 }
 
 export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): CorrelatedSwarmResult {
   const nowMs = input.nowMs ?? Date.now()
   const warnings = [...(input.warnings ?? [])]
   const avatarMap: Record<string, string> = {}
+  const mascotIds: string[] = []
+  if (input.mascotCatalog && input.mascotCatalog.ids.length > 0) {
+    for (const id of input.mascotCatalog.ids) {
+      const k = `mascot:${id}`
+      mascotIds.push(k)
+      if (input.mascotCatalog.byId[id]) {
+        avatarMap[k] = input.mascotCatalog.byId[id]
+      }
+    }
+  } else {
+    mascotIds.push(...DEFAULT_MASCOTS)
+  }
 
   // 1. Index local/remote host metadata (bot.json + SOUL.md)
   const botMetaByEnvAndId = new Map<string, LocalBotMetadata>()
@@ -534,8 +582,10 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
   const sessionSigToBotKey = new Map<string, string>() // env::sig -> botKey
   const dispatchToBotInfo = new Map<
     string,
-    { botKey: string; title: string | null; reportSummary: string | null; itemStatus: string | null }
+    { botKey: string; chatId: string | null; title: string | null; reportSummary: string | null; itemStatus: string | null }
   >()
+  const chatIdsByBotKey = new Map<string, Set<string>>()
+  const allUnclosedChatsByBotKey = new Map<string, BotChatSummary[]>()
   const botHomeWorktreeIds = new Set<string>()
 
   // Index live agent patches (local host real-time events)
@@ -585,50 +635,57 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
       }
     }
 
-    const chats: BotChatSummary[] = rawChats.map((c) => {
-      sessionToBotKey.set(`${env}::${c.id}`, key)
-      const listAgent = agentBySession.get(c.id)
-      const wtAgent = worktreeAgentBySession.get(c.id)
-      if (wtAgent?.paneKey) {
-        paneKeyToBotKey.set(`${env}::${wtAgent.paneKey}`, key)
-        const sig = extractPaneSessionSignature(wtAgent.paneKey)
-        if (sig) sessionSigToBotKey.set(`${env}::${sig}`, key)
-      }
-      const patch =
-        (isLocal && wtAgent?.paneKey ? livePatchByPaneKey.get(wtAgent.paneKey) : undefined) ??
-        (isLocal ? livePatchBySessionId.get(c.id) : undefined)
-      const rawState = (patch?.state ?? listAgent?.state ?? wtAgent?.state ?? 'idle').toLowerCase()
-      const state: BotChatSummary['state'] =
-        rawState === 'working' || rawState === 'active'
-          ? 'working'
-          : rawState === 'blocked'
-            ? 'blocked'
-            : rawState === 'waiting'
-              ? 'waiting'
-              : rawState === 'done'
-                ? 'done'
-                : 'idle'
+    const chats: BotChatSummary[] = rawChats
+      .filter((c) => !c.closed)
+      .map((c) => {
+        sessionToBotKey.set(`${env}::${c.id}`, key)
+        const listAgent = agentBySession.get(c.id)
+        const wtAgent = worktreeAgentBySession.get(c.id)
+        if (wtAgent?.paneKey) {
+          paneKeyToBotKey.set(`${env}::${wtAgent.paneKey}`, key)
+          const sig = extractPaneSessionSignature(wtAgent.paneKey)
+          if (sig) sessionSigToBotKey.set(`${env}::${sig}`, key)
+        }
+        const patch =
+          (isLocal && wtAgent?.paneKey ? livePatchByPaneKey.get(wtAgent.paneKey) : undefined) ??
+          (isLocal ? livePatchBySessionId.get(c.id) : undefined)
+        const rawState = (patch?.state ?? listAgent?.state ?? wtAgent?.state ?? 'idle').toLowerCase()
+        const state: BotChatSummary['state'] =
+          rawState === 'working' || rawState === 'active'
+            ? 'working'
+            : rawState === 'blocked'
+              ? 'blocked'
+              : rawState === 'waiting'
+                ? 'waiting'
+                : rawState === 'done'
+                  ? 'done'
+                  : 'idle'
 
-      return {
-        id: c.id,
-        title: truncate(c.title || (c.home ? 'Home' : `Chat ${c.id.slice(0, 6)}`), 60) || 'Chat',
-        home: Boolean(c.home),
-        closed: Boolean(c.closed),
-        lastActivityAt: c.lastActivityAt ?? listAgent?.updatedAt ?? null,
-        lastAsked: c.home || state === 'working' ? truncate(c.lastAsked, 80) : null,
-        lastSaid: c.home || state === 'working' ? truncate(c.lastSaid ?? listAgent?.lastAssistantMessage, 90) : null,
-        state
-      }
-    })
-    // Keep Home + active chats + up to 3 most recent chats so high-frequency snapshots stay ultra-slim (< 30 KiB)
+        return {
+          id: c.id,
+          title: truncate(c.title || (c.home ? 'Home' : `Chat ${c.id.slice(0, 6)}`), 60) || 'Chat',
+          home: Boolean(c.home),
+          closed: false,
+          lastActivityAt: c.lastActivityAt ?? listAgent?.updatedAt ?? null,
+          lastAsked: c.home || state === 'working' ? truncate(c.lastAsked, 80) : null,
+          lastSaid: c.home || state === 'working' ? truncate(c.lastSaid ?? listAgent?.lastAssistantMessage, 90) : null,
+          state,
+          needsYouCount: 0
+        }
+      })
+    // Also index closed chat sessions for bot ownership lookup (e.g. inbox messages from older chats)
+    for (const c of rawChats) {
+      if (c.closed) sessionToBotKey.set(`${env}::${c.id}`, key)
+    }
+
+    // Sort unclosed chats: Home pinned first, then most recent lastActivityAt descending
     const rankedChats = [...chats].sort((a, b) => {
       if (a.home !== b.home) return a.home ? -1 : 1
-      const aAct = a.state === 'working' || a.state === 'blocked' ? 1 : 0
-      const bAct = b.state === 'working' || b.state === 'blocked' ? 1 : 0
-      if (aAct !== bAct) return bAct - aAct
       return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
     })
-    const slimChats = rankedChats.slice(0, 4)
+    chatIdsByBotKey.set(key, new Set(rankedChats.map((c) => c.id)))
+    allUnclosedChatsByBotKey.set(key, rankedChats)
+    const slimChats = rankedChats.slice(0, 16)
 
     // Also bind all agents inside homeWorktree to this bot even if chats weren't returned
     if (homeWorktree) {
@@ -644,11 +701,13 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
 
     const items: BotItemSummary[] = rawItems.map((it) => {
       const dispatchRefs: string[] = []
+      const itemChatId = it.chat?.id ?? null
       for (const lnk of it.links ?? []) {
         if (lnk.kind === 'dispatch' && lnk.ref) {
           dispatchRefs.push(lnk.ref)
           dispatchToBotInfo.set(`${env}::${lnk.ref}`, {
             botKey: key,
+            chatId: itemChatId,
             title: lnk.title ?? it.title ?? null,
             reportSummary: truncate(lnk.report?.subject ?? lnk.report?.body, 160),
             itemStatus: it.status ?? null
@@ -690,11 +749,20 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
         questionOptions: qOpts,
         waitText: truncate(it.wait?.text, 160),
         updatedAt: it.wait?.at ?? it.updatedAt ?? it.createdAt ?? null,
-        chatId: it.chat?.id ?? null,
+        chatId: itemChatId,
         assigneeName: it.assignee?.name ?? null,
         dispatchRefs
       }
     })
+
+    // Attribute needs-you counts to each chat (fallback to Home chat if item has no chatId)
+    const homeChatObj = rankedChats.find((c) => c.home) ?? rankedChats[0] ?? null
+    const chatById = new Map(rankedChats.map((c) => [c.id, c]))
+    for (const it of items) {
+      if (it.status !== 'needs-you') continue
+      const targetChat = (it.chatId ? chatById.get(it.chatId) : undefined) ?? homeChatObj
+      if (targetChat) targetChat.needsYouCount += 1
+    }
 
     const mascotPool =
       input.mascotCatalog && input.mascotCatalog.ids.length > 0
@@ -773,6 +841,8 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
   const workerBySessionId = new Map<string, ChildWorkerNode>() // env::sessionId -> worker
   const workerByWorkspaceId = new Map<string, ChildWorkerNode>() // env::worktreeId -> active/latest worker
   const runToOwnerBotKey = new Map<string, string>() // env::runId -> botKey
+  const runToChatId = new Map<string, string>() // env::runId -> chatId
+  const workspaceToChatId = new Map<string, string>() // env::workspaceId -> chatId
 
   for (const bundle of input.envBundles) {
     const env = bundle.environment
@@ -794,8 +864,9 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
     // Track which worktree agents are matched to orchestration workers so we don't duplicate
     const consumedAgentSessions = new Set<string>()
 
-    // Map dispatchId/runId from inbox messages to infer owner bots
+    // Map dispatchId/runId from inbox messages to infer owner bots and owning chats
     const dispatchInboxHints = new Map<string, string>()
+    const dispatchToChatHint = new Map<string, string>()
     for (const msg of bundle.inbox) {
       const fromSess = msg.from.startsWith('orca_session_id:')
         ? msg.from.slice('orca_session_id:'.length)
@@ -803,11 +874,20 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
       const toSess = msg.to.startsWith('orca_session_id:') ? msg.to.slice('orca_session_id:'.length) : null
       const fromBot = fromSess ? sessionToBotKey.get(`${env}::${fromSess}`) : undefined
       const toBot = toSess ? sessionToBotKey.get(`${env}::${toSess}`) : undefined
-      if (msg.to.startsWith('run:') && fromBot && msg.type === 'question') {
-        // Coordinator sent question to another run
+      if (msg.to.startsWith('run:') && fromBot && fromSess) {
+        const rid = msg.to.slice('run:'.length)
+        if (!runToChatId.has(`${env}::${rid}`)) {
+          runToChatId.set(`${env}::${rid}`, fromSess)
+        }
+      }
+      if (msg.payload?.dispatchId && fromBot && fromSess && !dispatchToChatHint.has(msg.payload.dispatchId)) {
+        dispatchToChatHint.set(msg.payload.dispatchId, fromSess)
       }
       if (msg.to.startsWith('run:') && msg.payload?.dispatchId && toBot) {
         dispatchInboxHints.set(msg.payload.dispatchId, toBot)
+        if (toSess && !dispatchToChatHint.has(msg.payload.dispatchId)) {
+          dispatchToChatHint.set(msg.payload.dispatchId, toSess)
+        }
       }
     }
 
@@ -843,10 +923,11 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
 
       // Attribute to parent Bot (priority: parentPaneKey > item dispatch link > worktree.bot > inbox)
       let botKey: string | null = null
+      let parentSessIdFromPane: string | null = null
       if (matchedWtAgent?.parentPaneKey) {
-        const parentSessId = extractOrcaSessionIdFromPaneKey(matchedWtAgent.parentPaneKey)
-        if (parentSessId) {
-          botKey = sessionToBotKey.get(`${env}::${parentSessId}`) ?? null
+        parentSessIdFromPane = extractOrcaSessionIdFromPaneKey(matchedWtAgent.parentPaneKey)
+        if (parentSessIdFromPane) {
+          botKey = sessionToBotKey.get(`${env}::${parentSessIdFromPane}`) ?? null
         }
         if (!botKey) {
           botKey = paneKeyToBotKey.get(`${env}::${matchedWtAgent.parentPaneKey}`) ?? null
@@ -864,6 +945,32 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
 
       if (botKey && rw.runId) {
         runToOwnerBotKey.set(`${env}::${rw.runId}`, botKey)
+      }
+
+      // Attribute worker to specific Chat under the owning Bot:
+      // priority: parentPaneKey session > item.chat.id via dispatch ref > inbox dispatch hint > runId > workspaceId
+      const validBotChats = botKey ? chatIdsByBotKey.get(botKey) : undefined
+      let resolvedChatId: string | null = null
+      if (parentSessIdFromPane && validBotChats?.has(parentSessIdFromPane)) {
+        resolvedChatId = parentSessIdFromPane
+      } else if (dispatchInfo?.chatId && (!validBotChats || validBotChats.has(dispatchInfo.chatId))) {
+        resolvedChatId = dispatchInfo.chatId
+      } else if (dispatchToChatHint.has(rw.dispatchId)) {
+        const hint = dispatchToChatHint.get(rw.dispatchId)!
+        if (!validBotChats || validBotChats.has(hint)) resolvedChatId = hint
+      } else if (rw.runId && runToChatId.has(`${env}::${rw.runId}`)) {
+        const hint = runToChatId.get(`${env}::${rw.runId}`)!
+        if (!validBotChats || validBotChats.has(hint)) resolvedChatId = hint
+      } else if (rw.workspace && workspaceToChatId.has(`${env}::${rw.workspace}`)) {
+        const hint = workspaceToChatId.get(`${env}::${rw.workspace}`)!
+        if (!validBotChats || validBotChats.has(hint)) resolvedChatId = hint
+      }
+
+      if (resolvedChatId && rw.runId) {
+        runToChatId.set(`${env}::${rw.runId}`, resolvedChatId)
+      }
+      if (resolvedChatId && rw.workspace) {
+        workspaceToChatId.set(`${env}::${rw.workspace}`, resolvedChatId)
       }
 
       const state = normalizeWorkerState(
@@ -896,6 +1003,7 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
       const workerNode: ChildWorkerNode = {
         id: workerId,
         botKey,
+        chatId: resolvedChatId,
         host: hostDisplay,
         environment: env,
         dispatchId: rw.dispatchId,
@@ -949,14 +1057,24 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
       for (const a of wt.agents ?? []) {
         if (!a.orcaSessionId || consumedAgentSessions.has(a.orcaSessionId)) continue
         let botKey: string | null = null
+        let parentSessIdFromPane: string | null = null
         if (a.parentPaneKey) {
-          const parentSessId = extractOrcaSessionIdFromPaneKey(a.parentPaneKey)
-          if (parentSessId) botKey = sessionToBotKey.get(`${env}::${parentSessId}`) ?? null
+          parentSessIdFromPane = extractOrcaSessionIdFromPaneKey(a.parentPaneKey)
+          if (parentSessIdFromPane) botKey = sessionToBotKey.get(`${env}::${parentSessIdFromPane}`) ?? null
         }
         if (!botKey && wt.bot) {
           botKey = botByEnvAndName.get(`${env}::${wt.bot.toLowerCase()}`)?.key ?? null
         }
         if (!botKey) continue
+
+        const validBotChats = chatIdsByBotKey.get(botKey)
+        let resolvedChatId: string | null = null
+        if (parentSessIdFromPane && validBotChats?.has(parentSessIdFromPane)) {
+          resolvedChatId = parentSessIdFromPane
+        } else if (workspaceToChatId.has(`${env}::${wt.worktreeId}`)) {
+          const hint = workspaceToChatId.get(`${env}::${wt.worktreeId}`)!
+          if (!validBotChats || validBotChats.has(hint)) resolvedChatId = hint
+        }
 
         const listAgent = agentBySession.get(a.orcaSessionId)
         const livePatch =
@@ -973,6 +1091,7 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
         const workerNode: ChildWorkerNode = {
           id: workerId,
           botKey,
+          chatId: resolvedChatId,
           host: hostDisplay,
           environment: env,
           dispatchId: null,
@@ -1138,6 +1257,24 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
     const recentSettledW = bot.workers.filter((w) => !w.isActive).slice(0, 2)
     bot.workers = [...activeW, ...recentSettledW]
     bot.subagentCount = subTotal
+
+    // Ensure every worker maps to a known unclosed chat (defaulting unassigned workers to Home chat)
+    const allUnclosed = allUnclosedChatsByBotKey.get(bot.key) ?? bot.chats
+    const homeChatId = bot.chats.find((c) => c.home)?.id ?? bot.chats[0]?.id ?? null
+    const includedChatIds = new Set(bot.chats.map((c) => c.id))
+    for (const w of bot.workers) {
+      if (w.chatId && !includedChatIds.has(w.chatId)) {
+        const extra = allUnclosed.find((c) => c.id === w.chatId)
+        if (extra) {
+          bot.chats.push(extra)
+          includedChatIds.add(extra.id)
+        } else {
+          w.chatId = homeChatId
+        }
+      } else if (!w.chatId) {
+        w.chatId = homeChatId
+      }
+    }
 
     const hasBlockedChat = bot.chats.some((c) => c.state === 'blocked')
     const hasWaitingChat = bot.chats.some((c) => c.state === 'waiting')
@@ -1420,7 +1557,7 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
     warnings
   }
 
-  return { snapshot, avatarMap }
+  return { snapshot, avatarMap, mascotIds }
 }
 
 export function correlateSwarmSnapshot(input: CorrelateInput): SwarmSnapshot {

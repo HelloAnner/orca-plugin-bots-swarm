@@ -9,17 +9,23 @@ import type {
   BotFilesResult,
   BotToolsResult,
   ComputerUseStatus,
+  CreateBotChatInput,
+  CreateBotChatResult,
   CreateBotOfferInput,
   CreateBotOfferResult,
+  DeleteBotChatInput,
+  DeleteBotChatResult,
   EdgeHandshakeConfirmResult,
   EdgeHandshakePreviewInput,
   EdgeHandshakePreviewResult,
   HandshakeMessagePreview,
   InstalledAgentOption,
+  ListReposResult,
   MutateBotToolInput,
   NativeUiTriggerInput,
   NativeUiTriggerResult,
   ReadChatInput,
+  RepoEntry,
   SaveBotFileInput,
   SendChatInput,
   SendChatResult,
@@ -35,6 +41,8 @@ export type OrcaCliRunner = <T>(
 const SAFE_SELECTOR_RE = /^[a-zA-Z0-9._:@-]+$/
 const SAFE_AGENT_ID_RE = /^[a-zA-Z0-9._-]+$/
 const SAFE_EFFORT_RE = /^[a-zA-Z0-9._-]+$/
+const SAFE_TEMPLATE_ID_RE = /^[a-z0-9-]+$/
+const CACHE_TTL_MS = 5 * 60 * 1000
 
 const RELATION_ZH: Record<EdgeRelationKind, string> = {
   dispatch: '任务派发 (Dispatch)',
@@ -187,9 +195,48 @@ export async function deliverBilateralEdgeHandshake(
 }
 
 let cachedComputerStatus: { value: ComputerUseStatus; expiresAt: number } | null = null
+const cachedAgentsAndModels = new Map<string, { value: AgentsAndModelsResult; expiresAt: number }>()
+const cachedReposByEnv = new Map<string, { value: ListReposResult; expiresAt: number }>()
 
 export function resetComputerUseCache(): void {
   cachedComputerStatus = null
+}
+
+export function resetAllOpsCaches(): void {
+  cachedComputerStatus = null
+  cachedAgentsAndModels.clear()
+  cachedReposByEnv.clear()
+}
+
+export function getCachedComputerUseStatus(): ComputerUseStatus {
+  const now = Date.now()
+  if (cachedComputerStatus && cachedComputerStatus.expiresAt > now) {
+    return cachedComputerStatus.value
+  }
+  return { available: false, hasPermission: false, provider: null, reason: null }
+}
+
+export function getPrewarmedAgentsSnapshot(): Record<string, AgentsAndModelsResult> {
+  const now = Date.now()
+  const out: Record<string, AgentsAndModelsResult> = {}
+  for (const [key, entry] of cachedAgentsAndModels.entries()) {
+    if (entry.expiresAt <= now) continue
+    if (key.endsWith('::__default__')) {
+      const env = key.slice(0, -'::__default__'.length)
+      out[env] = entry.value
+    }
+  }
+  return out
+}
+
+export function getPrewarmedReposSnapshot(): Record<string, RepoEntry[]> {
+  const now = Date.now()
+  const out: Record<string, RepoEntry[]> = {}
+  for (const [env, entry] of cachedReposByEnv.entries()) {
+    if (entry.expiresAt <= now) continue
+    out[env] = entry.value.repos
+  }
+  return out
 }
 
 export async function checkComputerUseStatus(
@@ -209,7 +256,7 @@ export async function checkComputerUseStatus(
       provider: null,
       reason: cap.error ?? null
     }
-    cachedComputerStatus = { value: val, expiresAt: now + 30_000 }
+    cachedComputerStatus = { value: val, expiresAt: now + CACHE_TTL_MS }
     return val
   }
 
@@ -223,7 +270,7 @@ export async function checkComputerUseStatus(
     provider: cap.data.provider ?? 'orca-computer-use',
     reason: wins.ok ? null : wins.error ?? null
   }
-  cachedComputerStatus = { value: val, expiresAt: now + 15_000 }
+  cachedComputerStatus = { value: val, expiresAt: now + CACHE_TTL_MS }
   return val
 }
 
@@ -430,11 +477,24 @@ export async function triggerNativeOrcaUi(
 
 export async function listAgentsAndModels(
   params: { environment?: string; agent?: string } | undefined,
-  runner: OrcaCliRunner = runOrcaJson
+  runner: OrcaCliRunner = runOrcaJson,
+  options?: { force?: boolean }
 ): Promise<AgentsAndModelsResult> {
   const env = params?.environment && params.environment !== 'local' && SAFE_SELECTOR_RE.test(params.environment)
     ? params.environment
     : null
+  const envKey = env ?? 'local'
+  const requestedAgent = params?.agent && SAFE_AGENT_ID_RE.test(params.agent) ? params.agent : ''
+  const cacheKey = `${envKey}::${requestedAgent || '__default__'}`
+  const now = Date.now()
+
+  if (!options?.force) {
+    const cached = cachedAgentsAndModels.get(cacheKey)
+    if (cached && cached.expiresAt > now) {
+      return cached.value
+    }
+  }
+
   const envFlag = env ? ['--environment', env] : []
 
   const installedRes = await runner<{
@@ -450,9 +510,7 @@ export async function listAgentsAndModels(
     : []
 
   const selectedAgent =
-    params?.agent && SAFE_AGENT_ID_RE.test(params.agent)
-      ? params.agent
-      : agents.find((a) => a.isDefault)?.id || agents[0]?.id || 'antigravity'
+    requestedAgent || agents.find((a) => a.isDefault)?.id || agents[0]?.id || 'antigravity'
 
   let models: AgentModelOption[] = []
   let error: string | undefined = installedRes.ok ? undefined : installedRes.error
@@ -481,13 +539,84 @@ export async function listAgentsAndModels(
     }
   }
 
-  return {
+  const result: AgentsAndModelsResult = {
     ok: installedRes.ok || models.length > 0,
     agents,
     models,
     selectedAgent,
-    error
+    ...(error ? { error } : {})
   }
+
+  if (result.ok) {
+    const expiresAt = Date.now() + CACHE_TTL_MS
+    cachedAgentsAndModels.set(cacheKey, { value: result, expiresAt })
+    if (!requestedAgent) {
+      cachedAgentsAndModels.set(`${envKey}::${selectedAgent}`, { value: result, expiresAt })
+    }
+  }
+
+  return result
+}
+
+export async function listOrcaRepos(
+  params?: { environment?: string },
+  runner: OrcaCliRunner = runOrcaJson,
+  options?: { force?: boolean }
+): Promise<ListReposResult> {
+  const env = params?.environment && params.environment !== 'local' && SAFE_SELECTOR_RE.test(params.environment)
+    ? params.environment
+    : null
+  const envKey = env ?? 'local'
+  const now = Date.now()
+
+  if (!options?.force) {
+    const cached = cachedReposByEnv.get(envKey)
+    if (cached && cached.expiresAt > now) {
+      return cached.value
+    }
+  }
+
+  const args = ['repo', 'list']
+  if (env) args.push('--environment', env)
+
+  const res = await runner<{
+    repos?: Array<{ id?: string; path?: string; displayName?: string; kind?: string }>
+  }>(args, 8000)
+
+  if (!res.ok) {
+    return { ok: false, repos: [], error: res.error }
+  }
+
+  const repos: RepoEntry[] = (res.data.repos ?? [])
+    .filter((r) => typeof r.path === 'string' && r.path.trim().length > 0)
+    .map((r) => ({
+      id: r.id || r.path!,
+      path: r.path!,
+      displayName: r.displayName || path.basename(r.path!) || r.path!,
+      kind: r.kind || 'folder',
+      environment: envKey
+    }))
+
+  const out: ListReposResult = { ok: true, repos }
+  cachedReposByEnv.set(envKey, { value: out, expiresAt: Date.now() + CACHE_TTL_MS })
+  return out
+}
+
+export async function prewarmCreateBotCaches(
+  environments: readonly string[],
+  runner: OrcaCliRunner = runOrcaJson
+): Promise<void> {
+  const envList = Array.from(
+    new Set(['local', ...environments.filter((e) => e && SAFE_SELECTOR_RE.test(e))])
+  )
+  const tasks: Array<Promise<unknown>> = [
+    checkComputerUseStatus(runner, false).catch(() => null)
+  ]
+  for (const env of envList) {
+    tasks.push(listAgentsAndModels({ environment: env }, runner, { force: false }).catch(() => null))
+    tasks.push(listOrcaRepos({ environment: env }, runner, { force: false }).catch(() => null))
+  }
+  await Promise.all(tasks)
 }
 
 export async function createBotViaOfficialCli(
@@ -495,7 +624,7 @@ export async function createBotViaOfficialCli(
   runner: OrcaCliRunner = runOrcaJson
 ): Promise<CreateBotOfferResult> {
   const name = input.name.trim()
-  const purpose = input.purpose.trim()
+  let purpose = input.purpose.trim()
   if (!name || !purpose) {
     return {
       ok: false,
@@ -504,13 +633,26 @@ export async function createBotViaOfficialCli(
     }
   }
 
-  const args = ['bot', 'create', '--offer', '--name', name, '--purpose', purpose]
-  if (
+  const isRemote = Boolean(
     input.targetEnvironment &&
-    input.targetEnvironment !== 'local' &&
-    SAFE_SELECTOR_RE.test(input.targetEnvironment)
-  ) {
+      input.targetEnvironment !== 'local' &&
+      SAFE_SELECTOR_RE.test(input.targetEnvironment)
+  )
+  const worktrees = (input.worktrees ?? []).filter((w) => w && typeof w.path === 'string' && w.path.trim())
+
+  if (isRemote && worktrees.length > 0) {
+    const repoDesc = worktrees.map((w) => (w.displayName ? `${w.displayName} (${w.path})` : w.path)).join('、')
+    if (!purpose.includes(repoDesc)) {
+      purpose = `${purpose}\n关联项目：${repoDesc}`
+    }
+  }
+
+  const args = ['bot', 'create', '--offer', '--name', name, '--purpose', purpose]
+  if (isRemote) {
     args.push('--on', input.targetEnvironment)
+  }
+  if (input.template && SAFE_TEMPLATE_ID_RE.test(input.template)) {
+    args.push('--template', input.template)
   }
   if (input.agent && SAFE_AGENT_ID_RE.test(input.agent)) {
     args.push('--agent', input.agent)
@@ -520,6 +662,11 @@ export async function createBotViaOfficialCli(
   }
   if (input.effort && SAFE_EFFORT_RE.test(input.effort)) {
     args.push('--effort', input.effort)
+  }
+  if (!isRemote) {
+    for (const wt of worktrees) {
+      args.push('--worktree', `path:${wt.path.trim()}`)
+    }
   }
 
   const cliPreview = `orca ${args.map(shellQuotePreview).join(' ')}`
@@ -579,6 +726,146 @@ export async function createBotViaOfficialCli(
     needsPermission: true,
     message: `无法直接提交新建提案（${directRes.error}）。可授权 Orca Computer Use 直接点击原生 New Bot，或在任意 Bot 对话中执行下方官方命令。`,
     cliPreview
+  }
+}
+
+export async function createBotChat(
+  input: CreateBotChatInput,
+  runner: OrcaCliRunner = runOrcaJson
+): Promise<CreateBotChatResult> {
+  const botName = (input.botName || '').trim()
+  const body = (input.body || '').trim()
+  if (!botName || !body) {
+    return { ok: false, message: 'Bot 名称与首句内容不能为空' }
+  }
+
+  const rawSubject = (input.subject || '').trim()
+  const firstLine = body.split(/\r?\n/)[0]?.trim() || body
+  const subject = rawSubject
+    ? rawSubject.slice(0, 64)
+    : firstLine.length > 30
+      ? `${firstLine.slice(0, 29)}…`
+      : firstLine
+
+  const args = ['orchestration', 'send']
+  const isRemote = Boolean(input.environment && input.environment !== 'local')
+  if (isRemote) {
+    if (!SAFE_SELECTOR_RE.test(input.environment!)) {
+      return { ok: false, message: '无效的环境标识符' }
+    }
+    args.push('--on', input.environment!)
+  }
+  args.push(
+    '--to',
+    `bot:${botName}`,
+    '--chat',
+    'new',
+    '--type',
+    'handoff',
+    '--subject',
+    subject,
+    '--body',
+    body
+  )
+
+  const cliPreview = `orca ${args.map(shellQuotePreview).join(' ')}`
+  const res = await runner<Record<string, unknown>>(args, 12_000)
+  if (!res.ok) {
+    return { ok: false, message: `创建新聊天失败：${res.error}`, cliPreview }
+  }
+
+  const d = res.data ?? {}
+  let chatId: string | undefined =
+    (typeof d.chatId === 'string' && d.chatId) ||
+    (typeof d.orcaSessionId === 'string' && d.orcaSessionId) ||
+    (typeof d.sessionId === 'string' && d.sessionId) ||
+    (d.chat && typeof d.chat === 'object' && typeof (d.chat as Record<string, unknown>).id === 'string'
+      ? ((d.chat as Record<string, unknown>).id as string)
+      : undefined)
+
+  // If send receipt did not return the new chatId directly, look up the bot's chats list to find it
+  if (!chatId) {
+    const listArgs = ['bot', 'chats', '--bot', botName]
+    if (isRemote) listArgs.push('--environment', input.environment!)
+    const listRes = await runner<{
+      chats?: Array<{ id?: string; title?: string; home?: boolean; closed?: boolean; lastActivityAt?: number | null }>
+    }>(listArgs, 6000)
+    if (listRes.ok) {
+      const candidates = (listRes.data.chats ?? []).filter((c) => c.id && !c.home && !c.closed)
+      const exact = candidates.find((c) => c.title && c.title.trim() === subject)
+      const newest = [...candidates].sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0]
+      chatId = exact?.id || newest?.id
+    }
+  }
+
+  return {
+    ok: true,
+    ...(chatId ? { chatId } : {}),
+    message: `已为「${botName}」创建新聊天：${subject}`,
+    cliPreview
+  }
+}
+
+export async function deleteBotChat(
+  input: DeleteBotChatInput,
+  runner: OrcaCliRunner = runOrcaJson
+): Promise<DeleteBotChatResult> {
+  const botName = (input.botName || '').trim()
+  const chatId = (input.chatId || '').trim()
+  if (!botName || !chatId) {
+    return { ok: false, usedNative: false, deleted: false, message: '缺少 Bot 名称或聊天 ID' }
+  }
+
+  const status = await checkComputerUseStatus(runner, false)
+  if (!status.available || !status.hasPermission) {
+    return {
+      ok: false,
+      usedNative: false,
+      deleted: false,
+      fallbackRecommended: true,
+      needsPermission: status.available && !status.hasPermission,
+      message: status.available
+        ? 'Orca CLI 暂无 chat delete 命令，且桌面辅助权限尚未开启。可先从画布隐藏此聊天，或在 Orca 侧栏手动删除 / 开启桌面辅助权限。'
+        : 'Orca CLI 暂无 chat delete 命令且当前环境未启用桌面辅助。可选择从画布隐藏此聊天，或前往 Orca 侧栏手动删除。'
+    }
+  }
+
+  await openBotChatInOrca({
+    botName,
+    chatId,
+    environment: input.environment
+  }).catch(() => null)
+
+  const queries = ['Delete chat', 'Delete Chat', '删除聊天', '删除对话', 'Close chat']
+  for (const query of queries) {
+    const state = await runner<unknown>(
+      ['computer', 'get-app-state', '--app', 'Orca', '--query', query, '--no-screenshot'],
+      6000
+    )
+    if (!state.ok) continue
+    const elemIdx = findElementIndexInAppState(state.data, [query])
+    if (elemIdx != null) {
+      const clicked = await runner<unknown>(
+        ['computer', 'click', '--app', 'Orca', '--element-index', String(elemIdx), '--no-screenshot'],
+        5000
+      )
+      if (clicked.ok) {
+        return {
+          ok: true,
+          usedNative: true,
+          deleted: true,
+          message: `已通过 Orca 原生动作触发删除聊天「${input.chatTitle || chatId.slice(0, 8)}」`
+        }
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    usedNative: false,
+    deleted: false,
+    fallbackRecommended: true,
+    message: `已在 Orca 中打开「${input.chatTitle || '该聊天'}」，但未定位到原生 Delete chat 按钮。请在 Orca 侧栏手动删除，或选择从画布隐藏此聊天。`
   }
 }
 

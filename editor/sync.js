@@ -13,7 +13,9 @@ export function createDefaultScene() {
     nodeDomains: {},
     nodeColors: {},
     nodeAvatars: {},
-    expandedHistoryBots: []
+    expandedHistoryBots: [],
+    expandedChatsBots: [],
+    hiddenChatIds: []
   }
 }
 
@@ -47,6 +49,12 @@ export function normalizeScene(raw) {
     nodeAvatars: raw.nodeAvatars && typeof raw.nodeAvatars === 'object' ? { ...raw.nodeAvatars } : {},
     expandedHistoryBots: Array.isArray(raw.expandedHistoryBots)
       ? Array.from(new Set(raw.expandedHistoryBots.filter((x) => typeof x === 'string')))
+      : [],
+    expandedChatsBots: Array.isArray(raw.expandedChatsBots)
+      ? Array.from(new Set(raw.expandedChatsBots.filter((x) => typeof x === 'string')))
+      : [],
+    hiddenChatIds: Array.isArray(raw.hiddenChatIds)
+      ? Array.from(new Set(raw.hiddenChatIds.filter((x) => typeof x === 'string')))
       : []
   }
 }
@@ -92,6 +100,23 @@ function mergeRecord(base, outside, mine) {
   return out
 }
 
+function mergeStringSet(base, outside, mine) {
+  const bSet = new Set(base || [])
+  const oSet = new Set(outside || [])
+  const mSet = new Set(mine || [])
+  const all = new Set([...oSet, ...mSet])
+  const out = []
+  for (const id of all) {
+    const inB = bSet.has(id)
+    const inO = oSet.has(id)
+    const inM = mSet.has(id)
+    if (inO && inM) out.push(id)
+    else if (inM && !inO && !inB) out.push(id)
+    else if (inO && !inM && !inB) out.push(id)
+  }
+  return out
+}
+
 export function mergeScenes(base, outside, mine) {
   const b = normalizeScene(base)
   const o = normalizeScene(outside)
@@ -107,7 +132,9 @@ export function mergeScenes(base, outside, mine) {
     nodeDomains: mergeRecord(b.nodeDomains, o.nodeDomains, m.nodeDomains),
     nodeColors: mergeRecord(b.nodeColors, o.nodeColors, m.nodeColors),
     nodeAvatars: mergeRecord(b.nodeAvatars, o.nodeAvatars, m.nodeAvatars),
-    expandedHistoryBots: Array.from(new Set([...o.expandedHistoryBots, ...m.expandedHistoryBots]))
+    expandedHistoryBots: Array.from(new Set([...o.expandedHistoryBots, ...m.expandedHistoryBots])),
+    expandedChatsBots: mergeStringSet(b.expandedChatsBots, o.expandedChatsBots, m.expandedChatsBots),
+    hiddenChatIds: mergeStringSet(b.hiddenChatIds, o.hiddenChatIds, m.hiddenChatIds)
   }
 }
 

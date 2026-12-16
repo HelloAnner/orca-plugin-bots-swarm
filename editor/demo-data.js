@@ -42,7 +42,8 @@ export function buildDemoBundle() {
         lastActivityAt: now - minsAgo * 60 * 1000,
         lastAsked: `查看 ${name} 当前状态`,
         lastSaid: opts.latestSnippet || specialty,
-        state: opts.statusKind === 'working' ? 'working' : 'done'
+        state: opts.statusKind === 'working' ? 'working' : 'done',
+        needsYouCount: opts.needsYouCount || 0
       }
     ],
     items: opts.items || [],
@@ -74,7 +75,19 @@ export function buildDemoBundle() {
           lastActivityAt: now - 24 * 1000,
           lastAsked: '为 node-local 适配默认 skills 目录并送审',
           lastSaid: '已完成适配与 64 条单测，并提交给新悟帆 reviewer 双盲复审。',
-          state: 'working'
+          state: 'working',
+          needsYouCount: 1
+        },
+        {
+          id: 'demo-chat-dev-2',
+          title: 'Runtime Skill 目录设计',
+          home: false,
+          closed: false,
+          lastActivityAt: now - 180 * 1000,
+          lastAsked: '对比隔离目录策略',
+          lastSaid: '建议使用 <rootDir>/skills 同级管理。',
+          state: 'done',
+          needsYouCount: 0
         }
       ],
       items: [
@@ -102,6 +115,7 @@ export function buildDemoBundle() {
         {
           id: 'worker:1002:ctx_demo_dev_1',
           botKey: 'bot:1002:wufan-dev',
+          chatId: 'demo-chat-dev-2',
           host: '1002',
           environment: '1002',
           dispatchId: 'ctx_demo_dev_1',
@@ -157,6 +171,7 @@ export function buildDemoBundle() {
         {
           id: 'worker:1002:ctx_demo_rev_1',
           botKey: 'bot:1002:wufan-rev',
+          chatId: 'demo-chat-wufan-rev',
           host: '1002',
           environment: '1002',
           dispatchId: 'ctx_demo_rev_1',
@@ -202,6 +217,7 @@ export function buildDemoBundle() {
         {
           id: 'worker:1002:ctx_demo_rev_2',
           botKey: 'bot:1002:wufan-rev',
+          chatId: 'demo-chat-wufan-rev',
           host: '1002',
           environment: '1002',
           dispatchId: 'ctx_demo_rev_2',
@@ -237,6 +253,7 @@ export function buildDemoBundle() {
         {
           id: 'worker:1002:ctx_demo_swarm',
           botKey: 'bot:1002:multi-agent',
+          chatId: 'demo-chat-multi-agent',
           host: '1002',
           environment: '1002',
           dispatchId: 'ctx_demo_swarm',
@@ -268,7 +285,16 @@ export function buildDemoBundle() {
     }),
     makeIdleBot('next-pos', 'next position', '1002', '1002', 'mascot:O1', 'FDE 机会筛选与简历持续打磨', 55),
     makeIdleBot('insight', 'fanruan insight', '1002', '1002', 'mascot:B2', '组织演变与个人职业路径洞察', 90),
-    makeIdleBot('chat-1002', '1002 随便聊聊', '1002', '1002', 'mascot:C1', '日常多模态数据分析与临时调度', 18),
+    makeIdleBot('chat-1002', '1002 随便聊聊', '1002', '1002', 'mascot:C1', '日常多模态数据分析与临时调度', 18, {
+      totalChatCount: 5,
+      chats: [
+        { id: 'demo-chat-1002-home', title: 'Home', home: true, closed: false, lastActivityAt: now - 600_000, lastAsked: null, lastSaid: null, state: 'idle', needsYouCount: 0 },
+        { id: 'demo-chat-1002-design', title: 'Orca Bot Visualization Plugin Design', home: false, closed: false, lastActivityAt: now - 20_000, lastAsked: 'v4 交互升级', lastSaid: '已启动开发 Worker', state: 'working', needsYouCount: 0 },
+        { id: 'demo-chat-1002-echo', title: '解释 Echo 和 Delta 含义', home: false, closed: false, lastActivityAt: now - 1_200_000, lastAsked: null, lastSaid: null, state: 'done', needsYouCount: 0 },
+        { id: 'demo-chat-1002-self', title: '探讨成为更好的自己上瘾', home: false, closed: false, lastActivityAt: now - 2_400_000, lastAsked: null, lastSaid: null, state: 'done', needsYouCount: 0 },
+        { id: 'demo-chat-1002-old', title: '周报数据底稿整理', home: false, closed: false, lastActivityAt: now - 5_400_000, lastAsked: null, lastSaid: null, state: 'done', needsYouCount: 0 }
+      ]
+    }),
     makeIdleBot('fy', 'FY', '1002', '1002', 'mascot:D2', '个人专项辅助（已暂停）', 240, {
       paused: true,
       glow: 'paused',
@@ -416,7 +442,9 @@ export function buildDemoBundle() {
     nodeDomains: {},
     nodeColors: {},
     nodeAvatars: {},
-    expandedHistoryBots: []
+    expandedHistoryBots: [],
+    expandedChatsBots: [],
+    hiddenChatIds: []
   }
 
   const demoChatHistories = {

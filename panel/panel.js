@@ -7,6 +7,7 @@ const sbFooter = document.getElementById('sbFooter')
 
 let snapshot = null
 let query = ''
+let computerUse = { available: false, hasPermission: false }
 const avatarCache = {}
 
 function esc(s) {
@@ -137,10 +138,11 @@ document.getElementById('btnOpenCanvas').addEventListener('click', async () => {
 
 document.getElementById('btnNewBot').addEventListener('click', async () => {
   if (!hasOrca) return
-  const res = await window.orca.plugin.request('swarm.triggerNativeUi', { action: 'create-bot' })
-  if (!res?.usedNative) {
-    await window.orca.plugin.request('swarm.openCanvas', { fromRightSidebar: true, fullscreen: true })
+  if (computerUse?.available && computerUse?.hasPermission) {
+    const res = await window.orca.plugin.request('swarm.triggerNativeUi', { action: 'create-bot' }).catch(() => null)
+    if (res?.usedNative) return
   }
+  await window.orca.plugin.request('swarm.openCanvas', { fromRightSidebar: true, fullscreen: true })
 })
 
 document.getElementById('btnRefresh').addEventListener('click', async () => {
@@ -162,6 +164,7 @@ async function init() {
   })
   const boot = await window.orca.plugin.request('swarm.getBootstrap', { forceRefresh: false })
   if (boot.avatars) Object.assign(avatarCache, boot.avatars)
+  if (boot.computerUse) computerUse = boot.computerUse
   snapshot = boot.snapshot
   render()
   void fetchMissingAvatars(boot.snapshot?.bots || [])

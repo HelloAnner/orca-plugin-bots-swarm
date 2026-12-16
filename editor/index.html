@@ -75,17 +75,35 @@
       </div>
     </section>
 
-    <!-- Right Floating Complete Orca Chat & Inspector Sheet -->
-    <aside class="orca-drawer" id="drawer" aria-label="对话与详情面板"></aside>
+    <!-- Right Floating Edge Inspector Sheet (Edges only) -->
+    <aside class="orca-drawer" id="drawer" aria-label="协作连线详情面板"></aside>
+
+    <!-- Right-Click Context Menu (Bot / Chat / Blank Canvas) -->
+    <div class="orca-context-menu" id="contextMenu" role="menu"></div>
+
+    <!-- Centered Large Bot Chat & Config Modal -->
+    <div class="orca-modal-backdrop orca-chat-backdrop" id="chatModalBackdrop">
+      <div class="orca-chat-modal" id="chatModal" role="dialog" aria-modal="true" aria-label="Bot 对话窗"></div>
+    </div>
+
+    <!-- Modal: Quick New Chat (Shortcut N / Mod+N or Right-Click Bot) -->
+    <div class="orca-modal-backdrop" id="quickChatModalBackdrop">
+      <div class="orca-modal orca-quick-chat-modal" id="quickChatModal" role="dialog" aria-modal="true" aria-label="新建聊天"></div>
+    </div>
+
+    <!-- Modal: Delete / Hide Chat Confirmation -->
+    <div class="orca-modal-backdrop" id="deleteChatModalBackdrop">
+      <div class="orca-modal orca-delete-chat-modal" id="deleteChatModal" role="dialog" aria-modal="true" aria-label="删除聊天"></div>
+    </div>
 
     <!-- Modal: Needs-You 1-Click Confirmation -->
     <div class="orca-modal-backdrop" id="needsModalBackdrop">
       <div class="orca-modal" id="needsModal"></div>
     </div>
 
-    <!-- Modal: Create Bot -->
+    <!-- Modal: Create Bot (Orca Native Replica) -->
     <div class="orca-modal-backdrop" id="createBotModalBackdrop">
-      <div class="orca-modal" id="createBotModal"></div>
+      <div class="orca-create-bot-modal" id="createBotModal" role="dialog" aria-modal="true" aria-label="新建 bot"></div>
     </div>
 
     <!-- Toast -->

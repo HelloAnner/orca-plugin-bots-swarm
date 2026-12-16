@@ -84,11 +84,15 @@ describe('Bots Swarm plugin worker', () => {
           nodeDomains: {},
           nodeColors: {},
           nodeAvatars: {},
-          expandedHistoryBots: []
+          expandedHistoryBots: [],
+          expandedChatsBots: ['bot:local:a'],
+          hiddenChatIds: ['chat-hidden-1']
         }
-      })) as { ok: boolean; layout: { manualEdges: unknown[] } }
+      })) as { ok: boolean; layout: { manualEdges: unknown[]; expandedChatsBots: string[]; hiddenChatIds: string[] } }
       assert.equal(saveRes.ok, true)
       assert.equal(saveRes.layout.manualEdges.length, 1)
+      assert.deepEqual(saveRes.layout.expandedChatsBots, ['bot:local:a'])
+      assert.deepEqual(saveRes.layout.hiddenChatIds, ['chat-hidden-1'])
       assert.ok(worker.posts.some((p) => p.event === 'swarm.layoutUpdated'))
 
       // 3. Preview bilateral edge handshake RPC works with zero side effects

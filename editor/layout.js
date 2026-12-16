@@ -1,7 +1,8 @@
 // Structured Orca-native spatial layout engine supporting two crisp modes:
 // 1. `card` (Default): Executive Enterprise Card (204x84) with aligned host zones
 // 2. `avatar`: Ultra-compact Orca Avatar Token (112x88 slot, 54x54 squircle) for 50+ Bots
-// Both modes share tree-trunk Worker/Subagent alignment and obstacle-free orthogonal corridor routing.
+// Both modes render a 4-tier tree trunk: Bot -> Home/Other Chats -> Workers -> Subagents,
+// with obstacle-free orthogonal corridor routing.
 
 export const BOT_AVATAR_SIZE = 54
 export const BOT_NODE_W = 112
@@ -10,12 +11,16 @@ export const BOT_NODE_H = 88
 export const CARD_NODE_W = 204
 export const CARD_NODE_H = 84
 
-export const WORKER_CHIP_W = 136
+export const CHAT_CHIP_W = 180
+export const CHAT_CHIP_H = 25
+export const DEFAULT_VISIBLE_CHATS = 4
+
+export const WORKER_CHIP_W = 160
 export const WORKER_CHIP_H = 24
-export const SUBAGENT_CHIP_W = 122
+export const SUBAGENT_CHIP_W = 141
 export const SUBAGENT_CHIP_H = 21
 
-const TREE_TOP_GAP = 12
+const TREE_TOP_GAP = 10
 
 // Calm monochrome Orca idle strokes; purposeful semantic ink only when actively calling
 export const RELATION_STYLES = {
@@ -32,37 +37,47 @@ export function getNodeMetrics(viewStyle = 'card') {
       viewStyle: 'avatar',
       nodeW: BOT_NODE_W,
       nodeH: BOT_NODE_H,
-      colStep: 178,
+      colStep: 196,
       minRowGap: 64,
       padX: 34,
       padTop: 50,
       padBottom: 32,
       zoneGapX: 84,
-      workerW: WORKER_CHIP_W,
-      workerH: WORKER_CHIP_H,
-      workerStepY: 30,
-      subW: SUBAGENT_CHIP_W,
-      subH: SUBAGENT_CHIP_H,
-      subStepY: 26,
-      trunkOffsetX: 14
+      chatW: 138,
+      chatH: 23,
+      chatStepY: 27,
+      moreChatsH: 21,
+      moreChatsStepY: 25,
+      workerW: 126,
+      workerH: 22,
+      workerStepY: 26,
+      subW: 114,
+      subH: 20,
+      subStepY: 24,
+      trunkOffsetX: 10
     }
   }
   return {
     viewStyle: 'card',
     nodeW: CARD_NODE_W,
     nodeH: CARD_NODE_H,
-    colStep: 256,
+    colStep: 262,
     minRowGap: 62,
     padX: 28,
     padTop: 48,
     padBottom: 28,
     zoneGapX: 76,
-    workerW: 184,
-    workerH: 26,
-    workerStepY: 32,
-    subW: 168,
-    subH: 22,
-    subStepY: 27,
+    chatW: CHAT_CHIP_W,
+    chatH: CHAT_CHIP_H,
+    chatStepY: 29,
+    moreChatsH: 22,
+    moreChatsStepY: 26,
+    workerW: WORKER_CHIP_W,
+    workerH: WORKER_CHIP_H,
+    workerStepY: 28,
+    subW: SUBAGENT_CHIP_W,
+    subH: SUBAGENT_CHIP_H,
+    subStepY: 25,
     trunkOffsetX: 12
   }
 }
@@ -90,31 +105,105 @@ export function getVisibleWorkersForBot(bot, expandedHistorySet, showSettledDefa
   return (bot.workers || []).filter((w) => w.isActive || showHistory).slice(0, 6)
 }
 
+export function getVisibleChatsForBot(bot, expandedChatsSet = new Set(), hiddenChatIdsSet = new Set()) {
+  const unclosed = (bot.chats || []).filter((c) => {
+    if (c.closed) return false
+    if (!c.home && hiddenChatIdsSet && hiddenChatIdsSet.has(c.id)) return false
+    return true
+  })
+  const sorted = [...unclosed].sort((a, b) => {
+    if (a.home !== b.home) return a.home ? -1 : 1
+    return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
+  })
+  const isExpanded = Boolean(expandedChatsSet && expandedChatsSet.has(bot.key))
+  const visibleChats = isExpanded ? sorted : sorted.slice(0, DEFAULT_VISIBLE_CHATS)
+  const hiddenOverflowCount = Math.max(0, sorted.length - visibleChats.length)
+  return {
+    allChats: sorted,
+    visibleChats,
+    hiddenOverflowCount,
+    totalChats: sorted.length,
+    isExpanded
+  }
+}
+
+export function groupWorkersByChatForBot(visibleChats, visibleWorkers) {
+  const byChatId = new Map()
+  for (const c of visibleChats) byChatId.set(c.id, [])
+  const homeChat = visibleChats.find((c) => c.home) || visibleChats[0] || null
+  const unattachedWorkers = []
+
+  for (const w of visibleWorkers) {
+    if (w.chatId && byChatId.has(w.chatId)) {
+      byChatId.get(w.chatId).push(w)
+    } else if (homeChat) {
+      byChatId.get(homeChat.id).push(w)
+    } else {
+      unattachedWorkers.push(w)
+    }
+  }
+  return { byChatId, unattachedWorkers }
+}
+
 export function computeBotTreeFootprint(
   bot,
   expandedHistorySet,
   showSettledDefault,
-  viewStyle = 'card'
+  viewStyle = 'card',
+  expandedChatsSet = new Set(),
+  hiddenChatIdsSet = new Set()
 ) {
   const m = getNodeMetrics(viewStyle)
+  const { visibleChats, hiddenOverflowCount, totalChats, isExpanded } = getVisibleChatsForBot(
+    bot,
+    expandedChatsSet,
+    hiddenChatIdsSet
+  )
   const visibleWorkers = getVisibleWorkersForBot(bot, expandedHistorySet, showSettledDefault)
+  const { byChatId, unattachedWorkers } = groupWorkersByChatForBot(visibleChats, visibleWorkers)
   const directSubs = (bot.directSubagents || []).slice(0, 3)
+  const hasFoldChip = hiddenOverflowCount > 0 || (isExpanded && totalChats > DEFAULT_VISIBLE_CHATS)
 
-  if (visibleWorkers.length === 0 && directSubs.length === 0) {
+  if (visibleChats.length === 0 && unattachedWorkers.length === 0 && directSubs.length === 0) {
     return { extraHeight: 0, extraRight: 0 }
   }
 
   let cursorY = TREE_TOP_GAP
   let maxRight = m.nodeW
-  for (const w of visibleWorkers) {
+  const chatLeft = m.trunkOffsetX + 12
+
+  for (const chat of visibleChats) {
+    cursorY += m.chatStepY
+    maxRight = Math.max(maxRight, chatLeft + m.chatW)
+    const chatWorkers = byChatId.get(chat.id) || []
+    for (const w of chatWorkers) {
+      cursorY += m.workerStepY
+      const wLeft = chatLeft + 20
+      maxRight = Math.max(maxRight, wLeft + m.workerW)
+      const subs = (w.subagents || []).slice(0, 3)
+      for (let i = 0; i < subs.length; i++) {
+        cursorY += m.subStepY
+        maxRight = Math.max(maxRight, wLeft + 19 + m.subW)
+      }
+    }
+  }
+
+  if (hasFoldChip) {
+    cursorY += m.moreChatsStepY
+    maxRight = Math.max(maxRight, chatLeft + m.chatW)
+  }
+
+  for (const w of unattachedWorkers) {
     cursorY += m.workerStepY
-    maxRight = Math.max(maxRight, m.trunkOffsetX + 12 + m.workerW)
+    const wLeft = m.trunkOffsetX + 12
+    maxRight = Math.max(maxRight, wLeft + m.workerW)
     const subs = (w.subagents || []).slice(0, 3)
     for (let i = 0; i < subs.length; i++) {
       cursorY += m.subStepY
-      maxRight = Math.max(maxRight, m.trunkOffsetX + 26 + m.subW)
+      maxRight = Math.max(maxRight, wLeft + 19 + m.subW)
     }
   }
+
   for (let i = 0; i < directSubs.length; i++) {
     cursorY += m.subStepY
     maxRight = Math.max(maxRight, m.trunkOffsetX + 12 + m.subW)
@@ -139,17 +228,38 @@ function rectOverlapsRect(a, b) {
 }
 
 /**
- * Returns true if any two positioned Bots would overlap under the given viewStyle metrics
- * (used when switching from compact Avatar mode to wider Enterprise Card mode).
+ * Returns true if any two positioned Bots (including their visible Chat/Worker trees)
+ * would overlap under the given viewStyle metrics.
  */
-export function hasAnyNodeOverlap(bots, positions, viewStyle = 'card') {
+export function hasAnyNodeOverlap(
+  bots,
+  positions,
+  viewStyle = 'card',
+  expandedHistorySet = new Set(),
+  showSettledDefault = false,
+  expandedChatsSet = new Set(),
+  hiddenChatIdsSet = new Set()
+) {
   const m = getNodeMetrics(viewStyle)
-  const pad = 10
+  const pad = 8
   const rects = []
   for (const bot of bots) {
     const p = positions[bot.key]
     if (!p) continue
-    rects.push({ x: p.x - pad, y: p.y - pad, w: m.nodeW + pad * 2, h: m.nodeH + pad * 2 })
+    const fp = computeBotTreeFootprint(
+      bot,
+      expandedHistorySet,
+      showSettledDefault,
+      viewStyle,
+      expandedChatsSet,
+      hiddenChatIdsSet
+    )
+    rects.push({
+      x: p.x - pad,
+      y: p.y - pad,
+      w: m.nodeW + fp.extraRight + pad * 2,
+      h: m.nodeH + fp.extraHeight + pad * 2
+    })
   }
   for (let i = 0; i < rects.length; i++) {
     for (let j = i + 1; j < rects.length; j++) {
@@ -168,7 +278,9 @@ export function computeAutoLayout(
   nodeDomains = {},
   expandedHistorySet = new Set(),
   showSettledDefault = false,
-  viewStyle = 'card'
+  viewStyle = 'card',
+  expandedChatsSet = new Set(),
+  hiddenChatIdsSet = new Set()
 ) {
   const m = getNodeMetrics(viewStyle)
   const byGroup = new Map()
@@ -216,7 +328,14 @@ export function computeAutoLayout(
         const x = Math.round(cursorX + m.padX + c * m.colStep)
         const y = Math.round(curY)
         positions[bot.key] = { x, y }
-        const fp = computeBotTreeFootprint(bot, expandedHistorySet, showSettledDefault, viewStyle)
+        const fp = computeBotTreeFootprint(
+          bot,
+          expandedHistorySet,
+          showSettledDefault,
+          viewStyle,
+          expandedChatsSet,
+          hiddenChatIdsSet
+        )
         maxRowHeight = Math.max(maxRowHeight, m.nodeH + fp.extraHeight)
         maxZoneRight = Math.max(maxZoneRight, x + m.nodeW + fp.extraRight)
       })
@@ -257,7 +376,9 @@ export function computeZonesAroundPositions(
   nodeDomains = {},
   expandedHistorySet = new Set(),
   showSettledDefault = false,
-  viewStyle = 'card'
+  viewStyle = 'card',
+  expandedChatsSet = new Set(),
+  hiddenChatIdsSet = new Set()
 ) {
   const m = getNodeMetrics(viewStyle)
   const byGroup = new Map()
@@ -276,7 +397,14 @@ export function computeZonesAroundPositions(
     let maxY = -Infinity
     for (const bot of grpBots) {
       const p = positions[bot.key]
-      const fp = computeBotTreeFootprint(bot, expandedHistorySet, showSettledDefault, viewStyle)
+      const fp = computeBotTreeFootprint(
+        bot,
+        expandedHistorySet,
+        showSettledDefault,
+        viewStyle,
+        expandedChatsSet,
+        hiddenChatIdsSet
+      )
       minX = Math.min(minX, p.x)
       minY = Math.min(minY, p.y)
       maxX = Math.max(maxX, p.x + m.nodeW + fp.extraRight)
@@ -308,21 +436,82 @@ export function computeZonesAroundPositions(
 }
 
 /**
- * Places expanded Child Workers & Tier-3 Subagents along a crisp left-aligned
- * vertical tree trunk under each Bot, returning exact obstacle bounding rects.
+ * Places 4-tier tree under each Bot:
+ *   Bot -> Home & Other Chats -> Workers -> Subagents
+ * along crisp left-aligned vertical trunks, returning exact obstacle bounding rects.
  */
 export function computeSatelliteLayout(
   bots,
   botPositions,
   expandedHistorySet,
   showSettledDefault,
-  viewStyle = 'card'
+  viewStyle = 'card',
+  expandedChatsSet = new Set(),
+  hiddenChatIdsSet = new Set()
 ) {
   const m = getNodeMetrics(viewStyle)
+  const chatPositions = {}
+  const chatFoldChips = []
   const workerPositions = {}
   const subagentPositions = {}
   const branchLinks = []
   const obstacles = []
+
+  const placeWorkerWithSubagents = (botKey, w, wx, startCursorY, parentTrunkX, parentStartY) => {
+    let cursorY = startCursorY
+    const wy = Math.round(cursorY)
+    workerPositions[w.id] = { x: wx, y: wy }
+    obstacles.push({
+      ownerId: botKey,
+      x: wx - 4,
+      y: wy - 3,
+      w: m.workerW + 8,
+      h: m.workerH + 6
+    })
+    branchLinks.push({
+      id: `branch:${parentTrunkX}:${w.id}`,
+      kind: 'tree-branch',
+      tier: 'worker',
+      active: Boolean(w.isActive),
+      needsYou: w.state === 'blocked',
+      fromX: parentTrunkX,
+      fromY: parentStartY,
+      toX: wx,
+      toY: Math.round(wy + m.workerH / 2)
+    })
+
+    cursorY += m.workerStepY
+
+    const subs = (w.subagents || []).slice(0, 3)
+    const subTrunkX = wx + 9
+    const subStartY = wy + m.workerH
+    for (const sub of subs) {
+      const sx = Math.round(subTrunkX + 10)
+      const sy = Math.round(cursorY)
+      subagentPositions[sub.id] = { x: sx, y: sy }
+      obstacles.push({
+        ownerId: botKey,
+        x: sx - 4,
+        y: sy - 2,
+        w: m.subW + 8,
+        h: m.subH + 4
+      })
+      branchLinks.push({
+        id: `branch:${w.id}:${sub.id}`,
+        kind: 'tree-branch',
+        tier: 'subagent',
+        active: sub.status === 'working',
+        needsYou: false,
+        fromX: subTrunkX,
+        fromY: subStartY,
+        toX: sx,
+        toY: Math.round(sy + m.subH / 2)
+      })
+      cursorY += m.subStepY
+    }
+
+    return cursorY
+  }
 
   for (const bot of bots) {
     const bPos = botPositions[bot.key]
@@ -336,66 +525,97 @@ export function computeSatelliteLayout(
       h: m.nodeH + 10
     })
 
+    const { visibleChats, hiddenOverflowCount, totalChats, isExpanded } = getVisibleChatsForBot(
+      bot,
+      expandedChatsSet,
+      hiddenChatIdsSet
+    )
     const visibleWorkers = getVisibleWorkersForBot(bot, expandedHistorySet, showSettledDefault)
+    const { byChatId, unattachedWorkers } = groupWorkersByChatForBot(visibleChats, visibleWorkers)
     const directSubs = (bot.directSubagents || []).slice(0, 3)
+    const hasFoldChip = hiddenOverflowCount > 0 || (isExpanded && totalChats > DEFAULT_VISIBLE_CHATS)
 
-    const trunkX = Math.round(bPos.x + m.trunkOffsetX)
-    const trunkStartY = Math.round(bPos.y + m.nodeH + 1)
-    let cursorY = trunkStartY + TREE_TOP_GAP
+    const botTrunkX = Math.round(bPos.x + m.trunkOffsetX)
+    const botTrunkStartY = Math.round(bPos.y + m.nodeH + 1)
+    let cursorY = botTrunkStartY + TREE_TOP_GAP
 
-    for (const w of visibleWorkers) {
-      const wx = Math.round(trunkX + 12)
-      const wy = Math.round(cursorY)
-      workerPositions[w.id] = { x: wx, y: wy }
+    for (const chat of visibleChats) {
+      const cx = Math.round(botTrunkX + 12)
+      const cy = Math.round(cursorY)
+      const chatWorkers = byChatId.get(chat.id) || []
+      const hasActiveWorker = chatWorkers.some((w) => w.isActive)
+      const chatLive = chat.state === 'working' || hasActiveWorker
+      const chatNeeds = (chat.needsYouCount || 0) > 0 || chat.state === 'blocked'
+
+      chatPositions[`${bot.key}::${chat.id}`] = { x: cx, y: cy, botKey: bot.key, chatId: chat.id }
       obstacles.push({
         ownerId: bot.key,
-        x: wx - 4,
-        y: wy - 3,
-        w: m.workerW + 8,
-        h: m.workerH + 6
+        x: cx - 4,
+        y: cy - 3,
+        w: m.chatW + 8,
+        h: m.chatH + 6
       })
 
       branchLinks.push({
-        id: `branch:${bot.key}:${w.id}`,
+        id: `branch:${bot.key}:chat:${chat.id}`,
         kind: 'tree-branch',
-        active: w.isActive,
-        fromX: trunkX,
-        fromY: trunkStartY,
-        toX: wx,
-        toY: Math.round(wy + m.workerH / 2)
+        tier: 'chat',
+        active: chatLive,
+        needsYou: chatNeeds,
+        fromX: botTrunkX,
+        fromY: botTrunkStartY,
+        toX: cx,
+        toY: Math.round(cy + m.chatH / 2)
       })
 
-      cursorY += m.workerStepY
+      cursorY += m.chatStepY
 
-      const subs = (w.subagents || []).slice(0, 3)
-      const subTrunkX = wx + 8
-      const subStartY = wy + m.workerH
-      for (const sub of subs) {
-        const sx = Math.round(subTrunkX + 10)
-        const sy = Math.round(cursorY)
-        subagentPositions[sub.id] = { x: sx, y: sy }
-        obstacles.push({
-          ownerId: bot.key,
-          x: sx - 4,
-          y: sy - 2,
-          w: m.subW + 8,
-          h: m.subH + 4
-        })
-        branchLinks.push({
-          id: `branch:${w.id}:${sub.id}`,
-          kind: 'tree-branch',
-          active: sub.status === 'working',
-          fromX: subTrunkX,
-          fromY: subStartY,
-          toX: sx,
-          toY: Math.round(sy + m.subH / 2)
-        })
-        cursorY += m.subStepY
+      const chatTrunkX = cx + 10
+      const chatStartY = cy + m.chatH
+      for (const w of chatWorkers) {
+        cursorY = placeWorkerWithSubagents(bot.key, w, Math.round(chatTrunkX + 10), cursorY, chatTrunkX, chatStartY)
       }
     }
 
+    if (hasFoldChip) {
+      const fx = Math.round(botTrunkX + 12)
+      const fy = Math.round(cursorY)
+      chatFoldChips.push({
+        botKey: bot.key,
+        x: fx,
+        y: fy,
+        w: m.chatW,
+        h: m.moreChatsH,
+        hiddenCount: hiddenOverflowCount,
+        isExpanded
+      })
+      obstacles.push({
+        ownerId: bot.key,
+        x: fx - 4,
+        y: fy - 2,
+        w: m.chatW + 8,
+        h: m.moreChatsH + 4
+      })
+      branchLinks.push({
+        id: `branch:${bot.key}:more-chats`,
+        kind: 'tree-branch',
+        tier: 'fold',
+        active: false,
+        needsYou: false,
+        fromX: botTrunkX,
+        fromY: botTrunkStartY,
+        toX: fx,
+        toY: Math.round(fy + m.moreChatsH / 2)
+      })
+      cursorY += m.moreChatsStepY
+    }
+
+    for (const w of unattachedWorkers) {
+      cursorY = placeWorkerWithSubagents(bot.key, w, Math.round(botTrunkX + 12), cursorY, botTrunkX, botTrunkStartY)
+    }
+
     for (const sub of directSubs) {
-      const sx = Math.round(trunkX + 12)
+      const sx = Math.round(botTrunkX + 12)
       const sy = Math.round(cursorY)
       subagentPositions[sub.id] = { x: sx, y: sy }
       obstacles.push({
@@ -408,9 +628,11 @@ export function computeSatelliteLayout(
       branchLinks.push({
         id: `branch:${bot.key}:${sub.id}`,
         kind: 'tree-branch',
+        tier: 'subagent',
         active: sub.status === 'working',
-        fromX: trunkX,
-        fromY: trunkStartY,
+        needsYou: false,
+        fromX: botTrunkX,
+        fromY: botTrunkStartY,
         toX: sx,
         toY: Math.round(sy + m.subH / 2)
       })
@@ -418,7 +640,7 @@ export function computeSatelliteLayout(
     }
   }
 
-  return { workerPositions, subagentPositions, branchLinks, obstacles }
+  return { chatPositions, chatFoldChips, workerPositions, subagentPositions, branchLinks, obstacles }
 }
 
 export function buildBranchPath(link) {

@@ -342,4 +342,88 @@ describe('correlateSwarmSnapshot', () => {
     assert.equal(merged.manualEdges.find((e) => e.id === 'e1')?.label, 'edited')
     assert.equal(merged.manualEdges.find((e) => e.id === 'e1')?.synced, true)
   })
+
+  test('attributes Bot -> Chat -> Worker hierarchy via item.chat.id, parentPaneKey, and Home fallback while filtering closed chats', () => {
+    const now = 1_800_000_000_000
+    const { snapshot: snap, mascotIds } = correlateSwarmSnapshotWithAvatars({
+      nowMs: now,
+      localHost: '1001',
+      rawEnvironments: [],
+      rawBots: [{ id: 'b1', name: '1002 随便聊聊', agent: 'antigravity', paused: false }],
+      hostProbes: {},
+      envBundles: [
+        {
+          environment: 'local',
+          envId: 'local',
+          isLocal: true,
+          reachable: true,
+          runs: [{ id: 'run_1', objective: 'v4 升级' }],
+          workers: [
+            {
+              dispatchId: 'ctx_item_linked',
+              taskId: 'task_1',
+              runId: 'run_1',
+              state: 'ready',
+              outcome: 'in_progress',
+              liveness: 'live',
+              agent: 'antigravity',
+              workspace: 'ws-design'
+            },
+            {
+              dispatchId: 'ctx_orphan_chat',
+              taskId: 'task_2',
+              state: 'ready',
+              outcome: 'in_progress',
+              liveness: 'live',
+              agent: 'codex',
+              workspace: 'ws-home-task'
+            }
+          ],
+          worktrees: [
+            { worktreeId: 'ws-design', bot: '1002 随便聊聊', botHome: false, displayName: 'bots-swarm-v4', agents: [] },
+            { worktreeId: 'ws-home-task', bot: '1002 随便聊聊', botHome: false, displayName: 'home-worker', agents: [] }
+          ],
+          agents: [],
+          inbox: [],
+          botChats: {
+            '1002 随便聊聊': [
+              { id: 'chat-closed', title: 'Old Closed', home: false, closed: true, lastActivityAt: now - 100 },
+              { id: 'chat-older', title: '较早聊天', home: false, closed: false, lastActivityAt: now - 5000 },
+              { id: 'chat-home', title: 'Home', home: true, closed: false, lastActivityAt: now - 9000 },
+              { id: 'chat-design', title: 'Plugin Design', home: false, closed: false, lastActivityAt: now - 1000 }
+            ]
+          },
+          botItems: {
+            '1002 随便聊聊': [
+              {
+                uid: 'it-17',
+                number: 17,
+                title: 'v4 升级',
+                status: 'needs-you',
+                chat: { id: 'chat-design' },
+                links: [{ kind: 'dispatch', ref: 'ctx_item_linked', title: 'bots-swarm-v4' }]
+              }
+            ]
+          }
+        }
+      ],
+      liveAgentPatches: [],
+      hookSubagents: []
+    })
+
+    assert.ok(mascotIds.length > 0)
+    const bot = snap.bots[0]
+    // Closed chat excluded; Home pinned first; remaining sorted by lastActivityAt desc
+    assert.deepEqual(
+      bot.chats.map((c) => c.id),
+      ['chat-home', 'chat-design', 'chat-older']
+    )
+    assert.equal(bot.chats.find((c) => c.id === 'chat-design')?.needsYouCount, 1)
+    assert.equal(bot.chats.find((c) => c.id === 'chat-home')?.needsYouCount, 0)
+
+    const wDesign = bot.workers.find((w) => w.dispatchId === 'ctx_item_linked')!
+    const wHome = bot.workers.find((w) => w.dispatchId === 'ctx_orphan_chat')!
+    assert.equal(wDesign.chatId, 'chat-design')
+    assert.equal(wHome.chatId, 'chat-home')
+  })
 })

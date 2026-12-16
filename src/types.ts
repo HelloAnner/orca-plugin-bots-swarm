@@ -33,6 +33,7 @@ export interface BotChatSummary {
   lastAsked: string | null
   lastSaid: string | null
   state: 'working' | 'blocked' | 'waiting' | 'done' | 'idle'
+  needsYouCount: number
 }
 
 export interface BotItemOption {
@@ -78,6 +79,7 @@ export interface SubagentNode {
 export interface ChildWorkerNode {
   id: string
   botKey: string | null
+  chatId: string | null
   host: string
   environment: string
   dispatchId: string | null
@@ -215,6 +217,8 @@ export interface GlobalLayoutState {
   nodeColors: Record<string, string>
   nodeAvatars: Record<string, string>
   expandedHistoryBots: string[]
+  expandedChatsBots?: string[]
+  hiddenChatIds?: string[]
 }
 
 export interface EnvironmentStatus {

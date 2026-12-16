@@ -6,12 +6,29 @@ import type {
   SwarmSnapshot
 } from './types.ts'
 
+export interface RepoEntry {
+  id: string
+  path: string
+  displayName: string
+  kind: string
+  environment: string
+}
+
+export interface ListReposResult {
+  ok: boolean
+  repos: RepoEntry[]
+  error?: string
+}
+
 export interface SwarmBootstrapPayload {
   snapshot: SwarmSnapshot
   layout: GlobalLayoutState
   settings: SwarmSettings
   computerUse: ComputerUseStatus
   avatars: Record<string, string>
+  mascotIds: string[]
+  prewarmedAgents: Record<string, AgentsAndModelsResult>
+  prewarmedRepos: Record<string, RepoEntry[]>
 }
 
 export interface GetAvatarsInput {
@@ -144,11 +161,44 @@ export interface CreateBotOfferInput {
   name: string
   purpose: string
   targetEnvironment: string
-  agent: string
+  agent?: string
   model?: string
   effort?: string
+  template?: string
+  avatar?: string
+  worktrees?: Array<{ path: string; displayName?: string }>
   hostBotName?: string
   hostBotEnvironment?: string
+}
+
+export interface CreateBotChatInput {
+  botName: string
+  environment?: string
+  subject: string
+  body: string
+}
+
+export interface CreateBotChatResult {
+  ok: boolean
+  chatId?: string
+  message: string
+  cliPreview?: string
+}
+
+export interface DeleteBotChatInput {
+  botName: string
+  chatId: string
+  chatTitle?: string
+  environment?: string
+}
+
+export interface DeleteBotChatResult {
+  ok: boolean
+  usedNative: boolean
+  deleted: boolean
+  fallbackRecommended?: boolean
+  needsPermission?: boolean
+  message: string
 }
 
 export interface CreateBotOfferResult {
@@ -297,9 +347,21 @@ declare module 'orca' {
       input: { environment?: string; agent?: string } | undefined
       output: AgentsAndModelsResult
     }
+    'swarm.listRepos': {
+      input: { environment?: string } | undefined
+      output: ListReposResult
+    }
     'swarm.createBotOffer': {
       input: CreateBotOfferInput
       output: CreateBotOfferResult
+    }
+    'swarm.createBotChat': {
+      input: CreateBotChatInput
+      output: CreateBotChatResult
+    }
+    'swarm.deleteBotChat': {
+      input: DeleteBotChatInput
+      output: DeleteBotChatResult
     }
     'swarm.updateBotConfig': {
       input: UpdateBotConfigInput

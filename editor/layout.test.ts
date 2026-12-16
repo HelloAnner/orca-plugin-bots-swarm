@@ -6,6 +6,7 @@ import {
   computeSatelliteLayout,
   computeZonesAroundPositions,
   getNodeMetrics,
+  getVisibleChatsForBot,
   hasAnyNodeOverlap
 } from './layout.js'
 
@@ -90,5 +91,47 @@ describe('grid zones, dual view styles, tree-trunk fission, and corridor router'
       assert.ok(Number.isFinite(geom.midX) && Number.isFinite(geom.midY))
     }
     assert.equal(placedPills.length, demo.layout.manualEdges.length)
+  })
+
+  test('4-tier Bot -> Chat -> Worker -> Subagent layout folds >4 chats, protects Home from hiding, and attaches workers under their owning chat', () => {
+    const demo = buildDemoBundle()
+    const bots = demo.snapshot.bots
+    const chatBot = bots.find((b) => b.key === 'bot:1002:chat-1002')!
+
+    // 5 chats -> default shows 4 (Home first) + 1 folded
+    const folded = getVisibleChatsForBot(chatBot, new Set(), new Set())
+    assert.equal(folded.visibleChats.length, 4)
+    assert.equal(folded.visibleChats[0].home, true)
+    assert.equal(folded.hiddenOverflowCount, 1)
+
+    // Home chat is NEVER hidden even if its id is passed into hiddenChatIdsSet
+    const hiddenWithHome = new Set([chatBot.chats[0].id, chatBot.chats[2].id])
+    const afterHide = getVisibleChatsForBot(chatBot, new Set(), hiddenWithHome)
+    assert.equal(afterHide.visibleChats[0].home, true)
+    assert.equal(afterHide.allChats.some((c) => c.id === chatBot.chats[2].id), false)
+
+    // Expanding shows all 5 chats
+    const expanded = getVisibleChatsForBot(chatBot, new Set([chatBot.key]), new Set())
+    assert.equal(expanded.visibleChats.length, 5)
+    assert.equal(expanded.hiddenOverflowCount, 0)
+
+    // Verify 4-tier positioning: Bot -> Chat -> Worker -> Subagent strictly descend in Y and indent cleanly in X
+    const { positions } = computeAutoLayout(bots, {}, new Set(), false, 'card')
+    const posMap = positions as PosMap
+    const sat = computeSatelliteLayout(bots, posMap, new Set(), false, 'card')
+    const dev = bots.find((b) => b.key === 'bot:1002:wufan-dev')!
+    const devPos = posMap[dev.key]
+    const chatPosMap = sat.chatPositions as Record<string, { x: number; y: number }>
+    const workerPosMap = sat.workerPositions as PosMap
+    const subPosMap = sat.subagentPositions as PosMap
+
+    const chat2Pos = chatPosMap[`${dev.key}::demo-chat-dev-2`]
+    const workerPos = workerPosMap['worker:1002:ctx_demo_dev_1']
+    const subPos = subPosMap['sub:demo:1']
+
+    assert.ok(chat2Pos && workerPos && subPos)
+    assert.ok(chat2Pos.y > devPos.y && workerPos.y > chat2Pos.y && subPos.y > workerPos.y)
+    assert.ok(chat2Pos.x > devPos.x && workerPos.x > chat2Pos.x && subPos.x > workerPos.x)
+    assert.ok(sat.chatFoldChips.some((fc: { botKey: string; hiddenCount: number }) => fc.botKey === chatBot.key && fc.hiddenCount === 1))
   })
 })

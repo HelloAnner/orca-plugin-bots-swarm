@@ -5,10 +5,18 @@ import { assert, describe, test } from 'orca/testing'
 import {
   answerNeedsYouItem,
   buildBilateralEdgeMessages,
+  createBotChat,
   createBotViaOfficialCli,
+  deleteBotChat,
   deliverBilateralEdgeHandshake,
+  getPrewarmedAgentsSnapshot,
+  getPrewarmedReposSnapshot,
+  listAgentsAndModels,
+  listOrcaRepos,
+  prewarmCreateBotCaches,
   readAgentChatHistory,
   readBotSoulAndMemory,
+  resetAllOpsCaches,
   resetComputerUseCache,
   saveBotSoulOrMemory,
   triggerNativeOrcaUi,
@@ -233,5 +241,159 @@ describe('bot-ops: bilateral handshake, bot CRUD, chat, and computer-use fallbac
     } finally {
       await fsp.rm(tmpBotsRoot, { recursive: true, force: true })
     }
+  })
+
+  test('createBotChat invokes --chat new and resolves new chatId via fallback bot chats lookup', async () => {
+    const calls: string[][] = []
+    const runner: OrcaCliRunner = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        return { ok: true, data: { sent: true } as never }
+      }
+      if (args[0] === 'bot' && args[1] === 'chats') {
+        return {
+          ok: true,
+          data: {
+            chats: [
+              { id: 'c-home', title: 'Home', home: true, closed: false, lastActivityAt: 100 },
+              { id: 'c-new-42', title: '架构评审', home: false, closed: false, lastActivityAt: 999 }
+            ]
+          } as never
+        }
+      }
+      return { ok: false, error: 'unexpected' }
+    }
+
+    const res = await createBotChat(
+      { botName: '新悟帆开发', environment: '1002', subject: '架构评审', body: '请评审最新 PR' },
+      runner
+    )
+    assert.equal(res.ok, true)
+    assert.equal(res.chatId, 'c-new-42')
+    assert.deepEqual(calls[0], [
+      'orchestration',
+      'send',
+      '--on',
+      '1002',
+      '--to',
+      'bot:新悟帆开发',
+      '--chat',
+      'new',
+      '--type',
+      'handoff',
+      '--subject',
+      '架构评审',
+      '--body',
+      '请评审最新 PR'
+    ])
+  })
+
+  test('deleteBotChat never fakes deletion without desktop permission and uses native click when permitted', async () => {
+    resetAllOpsCaches()
+    const noPermRunner: OrcaCliRunner = async () => ({ ok: false, error: 'no permission' })
+    const degraded = await deleteBotChat(
+      { botName: 'Alpha', chatId: 'chat-2', chatTitle: '临时讨论', environment: 'local' },
+      noPermRunner
+    )
+    assert.equal(degraded.ok, false)
+    assert.equal(degraded.deleted, false)
+    assert.equal(degraded.fallbackRecommended, true)
+
+    resetAllOpsCaches()
+    const clicked: string[][] = []
+    const permRunner: OrcaCliRunner = async (args) => {
+      if (args[1] === 'capabilities') return { ok: true, data: { provider: 'macos' } as never }
+      if (args[1] === 'list-windows') return { ok: true, data: { windows: [{}] } as never }
+      if (args[1] === 'get-app-state') return { ok: true, data: { tree: '[77] menuitem "Delete chat"' } as never }
+      if (args[1] === 'click') {
+        clicked.push([...args])
+        return { ok: true, data: {} as never }
+      }
+      return { ok: true, data: {} as never }
+    }
+    const deleted = await deleteBotChat(
+      { botName: 'Alpha', chatId: 'chat-2', chatTitle: '临时讨论', environment: 'local' },
+      permRunner
+    )
+    assert.equal(deleted.ok, true)
+    assert.equal(deleted.deleted, true)
+    assert.equal(deleted.usedNative, true)
+    assert.ok(clicked[0].includes('77'))
+  })
+
+  test('listOrcaRepos, listAgentsAndModels, and prewarmCreateBotCaches serve 5-minute TTL memory cache without duplicate CLI calls', async () => {
+    resetAllOpsCaches()
+    let cliCalls = 0
+    const runner: OrcaCliRunner = async (args) => {
+      cliCalls++
+      if (args[0] === 'computer') return { ok: false, error: 'headless' }
+      if (args[0] === 'agent' && args[1] === 'installed') {
+        return { ok: true, data: { agents: [{ id: 'antigravity', name: 'Antigravity', default: true }] } as never }
+      }
+      if (args[0] === 'agent' && args[1] === 'models') {
+        return { ok: true, data: { models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon', isDefault: true }] } as never }
+      }
+      if (args[0] === 'repo' && args[1] === 'list') {
+        return {
+          ok: true,
+          data: {
+            repos: [{ id: 'r1', path: '/Users/anner/Moot', displayName: 'Moot', kind: 'git' }]
+          } as never
+        }
+      }
+      return { ok: false, error: 'unexpected' }
+    }
+
+    await prewarmCreateBotCaches(['local'], runner)
+    const callsAfterPrewarm = cliCalls
+    assert.ok(callsAfterPrewarm >= 4)
+
+    // Subsequent reads must hit memory cache with ZERO extra CLI calls!
+    const agents = await listAgentsAndModels({ environment: 'local' }, runner)
+    const repos = await listOrcaRepos({ environment: 'local' }, runner)
+    assert.equal(cliCalls, callsAfterPrewarm)
+    assert.equal(agents.agents[0].id, 'antigravity')
+    assert.equal(repos.repos[0].displayName, 'Moot')
+    assert.equal(getPrewarmedAgentsSnapshot().local.selectedAgent, 'antigravity')
+    assert.equal(getPrewarmedReposSnapshot().local[0].path, '/Users/anner/Moot')
+    resetAllOpsCaches()
+  })
+
+  test('createBotViaOfficialCli attaches --worktree locally and embeds project notes on remote offers', async () => {
+    const calls: string[][] = []
+    const runner: OrcaCliRunner = async (args) => {
+      calls.push([...args])
+      return { ok: true, data: {} as never }
+    }
+
+    await createBotViaOfficialCli(
+      {
+        name: 'Local Reviewer',
+        purpose: '审查本地代码',
+        targetEnvironment: 'local',
+        template: 'pr-review',
+        worktrees: [{ path: '/Users/anner/Moot', displayName: 'Moot' }]
+      },
+      runner
+    )
+    assert.ok(calls[0].includes('--template'))
+    assert.ok(calls[0].includes('pr-review'))
+    assert.ok(calls[0].includes('--worktree'))
+    assert.ok(calls[0].includes('path:/Users/anner/Moot'))
+    assert.ok(!calls[0].includes('--agent'))
+
+    await createBotViaOfficialCli(
+      {
+        name: 'Remote Reviewer',
+        purpose: '审查远端代码',
+        targetEnvironment: '1002',
+        worktrees: [{ path: '/Users/anner/fx-agent', displayName: 'fx-agent' }]
+      },
+      runner
+    )
+    assert.ok(calls[1].includes('--on'))
+    assert.ok(!calls[1].includes('--worktree'))
+    const purposeIdx = calls[1].indexOf('--purpose')
+    assert.ok(calls[1][purposeIdx + 1].includes('关联项目：fx-agent'))
   })
 })
