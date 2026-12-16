@@ -667,9 +667,9 @@ export function buildEdgeGeometry(
     candidates.push(simplifyPolyline([sLeft, { x: aisleX, y: sLeft.y }, { x: aisleX, y: dLeft.y }, dLeft]))
   }
 
-  // Candidate 5: Upper sky corridor (Top -> Arch cleanly above cards -> Top)
+  // Candidate 5: Upper sky corridor (Top -> Glide cleanly above zone borders & header pills -> Top)
   {
-    const skyY = Math.round(Math.min(highestObsY - 36, Math.min(sTop.y, dTop.y) - 36) - Math.abs(laneOffset))
+    const skyY = Math.round(Math.min(highestObsY - 58, Math.min(sTop.y, dTop.y) - 58) - Math.abs(laneOffset))
     candidates.push(simplifyPolyline([sTop, { x: sTop.x, y: skyY }, { x: dTop.x, y: skyY }, dTop]))
   }
 
