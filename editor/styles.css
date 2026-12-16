@@ -456,19 +456,40 @@ html, body {
 }
 
 /* ===== Auto Host / Domain Zone Containers + Custom Group Frames ===== */
+/* Purely passive visual overlays: never block pointer interaction or constrain free dragging */
 .orca-auto-zone {
   position: absolute;
   border-radius: 16px;
-  border: 1px dashed var(--border-strong);
-  background: rgba(15, 23, 42, 0.016);
+  border: 1px dashed rgba(15, 23, 42, 0.16);
+  background: rgba(15, 23, 42, 0.014);
   pointer-events: none;
-  transition: left 180ms ease, top 180ms ease, width 180ms ease, height 180ms ease;
+  user-select: none;
+  transition:
+    left 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms ease,
+    background-color 140ms ease;
 }
 
 html[data-theme="dark"] .orca-auto-zone,
 html[data-theme="orca"].dark .orca-auto-zone {
-  background: rgba(255, 255, 255, 0.02);
-  border-color: rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.015);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.orca-auto-zone.is-expanding {
+  z-index: 1;
+  border-color: rgba(2, 132, 199, 0.48);
+  background: rgba(2, 132, 199, 0.018);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+html[data-theme="dark"] .orca-auto-zone.is-expanding,
+html[data-theme="orca"].dark .orca-auto-zone.is-expanding {
+  border-color: rgba(56, 189, 248, 0.48);
+  background: rgba(56, 189, 248, 0.024);
 }
 
 .orca-zone-badge {
@@ -486,6 +507,20 @@ html[data-theme="orca"].dark .orca-auto-zone {
   font-weight: 550;
   color: var(--muted-fg);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  pointer-events: none;
+  user-select: none;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.orca-auto-zone.is-expanding .orca-zone-badge {
+  border-color: rgba(2, 132, 199, 0.36);
+  color: var(--sig-call);
+}
+
+html[data-theme="dark"] .orca-auto-zone.is-expanding .orca-zone-badge,
+html[data-theme="orca"].dark .orca-auto-zone.is-expanding .orca-zone-badge {
+  border-color: rgba(56, 189, 248, 0.36);
+  color: var(--sig-call);
 }
 
 .orca-zone-count {

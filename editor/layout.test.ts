@@ -194,7 +194,7 @@ describe('grid zones, dual view styles, masonry packing, collision avoidance, an
     assert.equal(boxesOverlapWithGap(expandedBox, belowBox, 0, 0), false)
   })
 
-  test('detects card overlap on tight spacing and suppresses intersecting zones', () => {
+  test('detects card overlap on tight spacing and keeps all intersecting host zones visible while auto-expanding around dragged bots', () => {
     const demo = buildDemoBundle()
     const bots = demo.snapshot.bots
     const { positions: avatarPositions } = computeAutoLayout(bots, {}, new Set(), false, 'avatar')
@@ -208,10 +208,112 @@ describe('grid zones, dual view styles, masonry packing, collision avoidance, an
     }
     assert.equal(hasAnyNodeOverlap(bots, tightPos, 'card'), true)
 
-    // Dragging a 1002 bot on top of 1001 hides overlapping dashed auto-zone boxes gracefully
+    // Dragging a 1002 bot across 1001's boundary MUST keep all 3 zones visible and expand 1002's zone
     const scattered: PosMap = { ...avPos, 'bot:1002:wufan-dev': { x: 85, y: 140 } }
     const zones = computeZonesAroundPositions(bots, scattered, {}, new Set(), false, 'avatar')
-    assert.equal(zones.length, 0)
+    assert.equal(zones.length, 3, 'Intersecting host zones must never disappear')
+
+    const mAvatar = getNodeMetrics('avatar')
+    const zone1002 = zones.find((z) => z.key === '1002')!
+    const zoneLocal = zones.find((z) => z.key === '1001')!
+    assert.ok(zone1002 && zoneLocal, 'Both 1002 and 1001 zones must remain present')
+
+    // Confirm zones genuinely intersect rather than hiding
+    assert.equal(
+      boxesOverlapWithGap(zone1002, zoneLocal, 0, 0),
+      true,
+      'Expected 1002 zone to expand across and overlap 1001 zone'
+    )
+
+    // Every bot and its visible subtree must be strictly enclosed by its owning host zone
+    for (const bot of bots) {
+      const zone = zones.find((z) => z.key === bot.host)!
+      const box = getBotBoundingBox(bot, scattered[bot.key], new Set(), false, 'avatar')
+      assert.ok(zone.x <= box.x - mAvatar.padX, `Zone ${zone.key} left edge must cover ${bot.key}`)
+      assert.ok(zone.y <= box.y - mAvatar.padTop, `Zone ${zone.key} top edge must cover ${bot.key}`)
+      assert.ok(
+        zone.x + zone.width >= box.x + box.width + mAvatar.padX,
+        `Zone ${zone.key} right edge must cover ${bot.key} subtree`
+      )
+      assert.ok(
+        zone.y + zone.height >= box.y + box.height + mAvatar.padBottom,
+        `Zone ${zone.key} bottom edge must cover ${bot.key} subtree`
+      )
+    }
+  })
+
+  test('zones expand unboundedly on free drag with expanded subtrees and contract back cleanly', () => {
+    const demo = buildDemoBundle()
+    const bots = demo.snapshot.bots
+    const expandedChats = new Set(['bot:1002:chat-1002'])
+    const expandedHistory = new Set(['bot:1002:wufan-dev'])
+    const mCard = getNodeMetrics('card')
+    const { positions, autoZones: initialZones } = computeAutoLayout(
+      bots,
+      {},
+      expandedHistory,
+      false,
+      'card',
+      expandedChats
+    )
+    const basePos = positions as PosMap
+    const init1002 = initialZones.find((z) => z.key === '1002')!
+
+    // Drag a 1002 bot far into negative space AND another 1002 bot far to bottom-right — zero clamping
+    const draggedPos: PosMap = {
+      ...basePos,
+      'bot:1002:wufan-dev': { x: -480, y: -220 },
+      'bot:1002:chat-1002': { x: 2400, y: 1180 }
+    }
+    const resolved = resolveCollisions(draggedPos, bots, {
+      anchorKey: 'bot:1002:chat-1002',
+      expandedHistorySet: expandedHistory,
+      expandedChatsSet: expandedChats,
+      viewStyle: 'card'
+    }) as PosMap
+
+    // Free drag has zero boundary cap: anchor stays at exact dragged coordinate
+    assert.equal(resolved['bot:1002:chat-1002'].x, 2400)
+    assert.equal(resolved['bot:1002:chat-1002'].y, 1180)
+
+    const expandedZones = computeZonesAroundPositions(
+      bots,
+      resolved,
+      {},
+      expandedHistory,
+      false,
+      'card',
+      expandedChats
+    )
+    assert.equal(expandedZones.length, 3)
+
+    const z1002 = expandedZones.find((z) => z.key === '1002')!
+    assert.ok(z1002.width > init1002.width + 1500, 'Expected 1002 zone to expand wide around dragged bots')
+    assert.ok(z1002.height > init1002.height + 800, 'Expected 1002 zone to expand tall around dragged bots')
+
+    for (const bot of bots.filter((b) => b.host === '1002')) {
+      const box = getBotBoundingBox(bot, resolved[bot.key], expandedHistory, false, 'card', expandedChats)
+      assert.ok(z1002.x <= box.x - mCard.padX)
+      assert.ok(z1002.y <= box.y - mCard.padTop)
+      assert.ok(z1002.x + z1002.width >= box.x + box.width + mCard.padX)
+      assert.ok(z1002.y + z1002.height >= box.y + box.height + mCard.padBottom)
+    }
+
+    // Dragging bots back to base positions contracts the zone right back to its tight initial bounds
+    const contractedZones = computeZonesAroundPositions(
+      bots,
+      basePos,
+      {},
+      expandedHistory,
+      false,
+      'card',
+      expandedChats
+    )
+    const contracted1002 = contractedZones.find((z) => z.key === '1002')!
+    assert.equal(contracted1002.x, init1002.x)
+    assert.equal(contracted1002.y, init1002.y)
+    assert.equal(contracted1002.width, init1002.width)
+    assert.equal(contracted1002.height, init1002.height)
   })
 
   test('corridor router produces obstacle-free orthogonal paths and non-overlapping pill anchors', () => {

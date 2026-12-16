@@ -563,8 +563,9 @@ export function computeAutoLayout(
 
 /**
  * Recomputes clean translucent auto-zone frames dynamically around current bot positions.
- * If the user manually dragged bots across host boundaries so two zone boxes would overlap,
- * returns [] so messy crossing dashed rectangles are never shown.
+ * Zones are purely passive visual overlays (never constrain free dragging and never disappear
+ * when expanded or overlapping across host boundaries): every host/domain zone continuously
+ * wraps all belonging bots and their visible expanded subtrees tightly.
  */
 export function computeZonesAroundPositions(
   bots,
@@ -579,7 +580,8 @@ export function computeZonesAroundPositions(
   const m = getNodeMetrics(viewStyle)
   const byGroup = new Map()
   for (const bot of bots) {
-    if (!positions[bot.key]) continue
+    const pos = positions[bot.key]
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) continue
     const grp = nodeDomains[bot.key] || bot.host || 'local'
     if (!byGroup.has(grp)) byGroup.set(grp, [])
     byGroup.get(grp).push(bot)
@@ -593,39 +595,35 @@ export function computeZonesAroundPositions(
     let maxY = -Infinity
     for (const bot of grpBots) {
       const p = positions[bot.key]
-      const fp = computeBotTreeFootprint(
+      const box = getBotBoundingBox(
         bot,
+        p,
         expandedHistorySet,
         showSettledDefault,
         viewStyle,
         expandedChatsSet,
         hiddenChatIdsSet
       )
-      minX = Math.min(minX, p.x)
-      minY = Math.min(minY, p.y)
-      maxX = Math.max(maxX, p.x + m.nodeW + fp.extraRight)
-      maxY = Math.max(maxY, p.y + m.nodeH + fp.extraHeight)
+      minX = Math.min(minX, box.x)
+      minY = Math.min(minY, box.y)
+      maxX = Math.max(maxX, box.x + box.width)
+      maxY = Math.max(maxY, box.y + box.height)
     }
     if (!Number.isFinite(minX)) continue
+    const x = Math.round(minX - m.padX)
+    const y = Math.round(minY - m.padTop)
+    const width = Math.round(Math.max(m.nodeW + m.padX * 2, maxX - minX + m.padX * 2))
+    const height = Math.round(Math.max(164, maxY - minY + m.padTop + m.padBottom))
     zones.push({
       id: `zone:${grpKey}`,
       key: grpKey,
       title: formatZoneTitle(grpKey, grpBots),
       count: grpBots.length,
-      x: Math.round(minX - m.padX),
-      y: Math.round(minY - m.padTop),
-      width: Math.round(Math.max(m.nodeW + m.padX * 2, maxX - minX + m.padX * 2)),
-      height: Math.round(Math.max(164, maxY - minY + m.padTop + m.padBottom))
+      x,
+      y,
+      width,
+      height
     })
-  }
-
-  // Prevent intersecting dashed frames if user manually dragged bots across host boundaries
-  for (let i = 0; i < zones.length; i++) {
-    for (let j = i + 1; j < zones.length; j++) {
-      const a = { x: zones[i].x, y: zones[i].y, w: zones[i].width, h: zones[i].height }
-      const b = { x: zones[j].x, y: zones[j].y, w: zones[j].width, h: zones[j].height }
-      if (rectOverlapsRect(a, b)) return []
-    }
   }
 
   return zones
