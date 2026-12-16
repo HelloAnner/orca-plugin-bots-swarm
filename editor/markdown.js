@@ -16,8 +16,44 @@ function isSafeExternalUrl(url) {
   return /^(https?:\/\/|mailto:)/i.test(url)
 }
 
+function isSafeImageDataUrl(url) {
+  return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=\s]+$/i.test(url)
+}
+
 function isFileUrl(url) {
   return /^file:\/\//i.test(url)
+}
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg)$/i
+
+function extractLocalImagePath(src) {
+  const s = String(src ?? '').trim()
+  if (!s) return null
+  let p = s
+  if (isFileUrl(p)) {
+    p = p.replace(/^file:\/\//i, '')
+    try { p = decodeURIComponent(p) } catch { return null }
+  }
+  if (!p.startsWith('/') || p.includes('..') || /[\0\r\n]/.test(p)) return null
+  if (!IMAGE_EXT_RE.test(p)) return null
+  return p
+}
+
+function basenameOfPath(p) {
+  const parts = String(p ?? '').split('/')
+  return parts[parts.length - 1] || p
+}
+
+function renderLocalImageCard(absPath, altLabel = '') {
+  const caption = (altLabel || '').trim() || basenameOfPath(absPath)
+  return `<figure class="orca-md-img-card is-loading" data-local-img-path="${escapeHtml(absPath)}" data-img-alt="${escapeHtml(caption)}"><div class="orca-md-img-placeholder">🖼 正在加载图片…</div><figcaption class="orca-md-img-cap" title="${escapeHtml(absPath)}">${escapeHtml(caption)}</figcaption></figure>`
+}
+
+function renderDirectImageCard(src, altLabel = '') {
+  const caption = (altLabel || '').trim()
+  const safeSrc = escapeHtml(src)
+  const safeAlt = escapeHtml(caption || '图片')
+  return `<figure class="orca-md-img-card"><img class="orca-md-img" src="${safeSrc}" alt="${safeAlt}" loading="lazy" data-lightbox-src="${safeSrc}" data-lightbox-cap="${safeAlt}" />${caption ? `<figcaption class="orca-md-img-cap">${safeAlt}</figcaption>` : ''}</figure>`
 }
 
 export function formatInline(rawText) {
@@ -30,14 +66,57 @@ export function formatInline(rawText) {
     return `@@ICODE_${idx}@@`
   })
 
-  // 2. Extract markdown links [label](href) before escaping so URL validation sees raw scheme
+  // 2. Extract Markdown images `![alt](src)` and Swarm attachment tags BEFORE links
+  const mediaTokens = []
+  const withMediaTokens = withCodeTokens
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt, rawHref) => {
+      const idx = mediaTokens.length
+      const localPath = extractLocalImagePath(rawHref)
+      if (localPath) {
+        mediaTokens.push(renderLocalImageCard(localPath, alt))
+      } else if (isSafeExternalUrl(rawHref) || isSafeImageDataUrl(rawHref)) {
+        mediaTokens.push(renderDirectImageCard(rawHref, alt))
+      } else {
+        // Unsafe scheme (e.g. javascript: / data:text/html) -> neutralize safely
+        mediaTokens.push(escapeHtml(alt || '[图片]'))
+      }
+      return `@@IMEDIA_${idx}@@`
+    })
+    .replace(/\[附件图片[:：]\s*([^\]\n]+)\]/g, (_m, rawPath) => {
+      const idx = mediaTokens.length
+      const localPath = extractLocalImagePath(rawPath.trim())
+      if (localPath) {
+        mediaTokens.push(renderLocalImageCard(localPath))
+      } else {
+        mediaTokens.push(`<span class="orca-md-img-pill">🖼 ${escapeHtml(rawPath.trim())}</span>`)
+      }
+      return `@@IMEDIA_${idx}@@`
+    })
+    .replace(/\[附件文件[:：]\s*([^\]\n]+)\]/g, (_m, rawPath) => {
+      const idx = mediaTokens.length
+      const clean = rawPath.trim()
+      mediaTokens.push(
+        `<span class="orca-md-file-chip" title="${escapeHtml(clean)}">📎 ${escapeHtml(basenameOfPath(clean))}</span>`
+      )
+      return `@@IMEDIA_${idx}@@`
+    })
+    .replace(/\[(?:image|Image(?:\s*#(\d+))?)\]/g, (_m, num) => {
+      const idx = mediaTokens.length
+      mediaTokens.push(`<span class="orca-md-img-pill">🖼 ${num ? `图片 #${escapeHtml(num)}` : '图片附件'}</span>`)
+      return `@@IMEDIA_${idx}@@`
+    })
+
+  // 3. Extract markdown links [label](href) before escaping so URL validation sees raw scheme
   const linkTokens = []
-  const withLinkTokens = withCodeTokens.replace(
+  const withLinkTokens = withMediaTokens.replace(
     /\[([^\]]+)\]\(([^)\s]+)\)/g,
     (_m, label, href) => {
       const idx = linkTokens.length
       const safeLabel = formatEmphasis(escapeHtml(label))
-      if (isSafeExternalUrl(href)) {
+      const localImg = extractLocalImagePath(href)
+      if (localImg) {
+        linkTokens.push(renderLocalImageCard(localImg, label))
+      } else if (isSafeExternalUrl(href)) {
         linkTokens.push(
           `<a class="orca-md-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`
         )
@@ -54,11 +133,12 @@ export function formatInline(rawText) {
     }
   )
 
-  // 3. Escape remaining HTML and apply emphasis formatting
+  // 4. Escape remaining HTML and apply emphasis formatting
   let out = formatEmphasis(escapeHtml(withLinkTokens))
 
-  // 4. Restore link & inline code tokens
+  // 5. Restore link, media & inline code tokens
   out = out.replace(/@@ILINK_(\d+)@@/g, (_m, i) => linkTokens[Number(i)] ?? '')
+  out = out.replace(/@@IMEDIA_(\d+)@@/g, (_m, i) => mediaTokens[Number(i)] ?? '')
   out = out.replace(/@@ICODE_(\d+)@@/g, (_m, i) => codeSpans[Number(i)] ?? '')
   return out
 }
@@ -299,6 +379,14 @@ export function renderMarkdown(rawText) {
       const { html, nextIdx } = renderListBlock(lines, i)
       out.push(html)
       i = nextIdx
+      continue
+    }
+
+    // Standalone local image path line (e.g. `/tmp/v5-1.png` or `file:///tmp/v5-1.png`)
+    const standaloneImg = !trimmed.includes(' ') ? extractLocalImagePath(trimmed) : null
+    if (standaloneImg) {
+      out.push(renderLocalImageCard(standaloneImg))
+      i++
       continue
     }
 

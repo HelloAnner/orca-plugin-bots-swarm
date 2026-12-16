@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import * as fsp from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -17,6 +18,7 @@ import {
   parseWorkerReadTranscript,
   readAgentChatHistory,
   readBotSoulAndMemory,
+  readLocalImage,
   readWorkerChatHistory,
   resetAllOpsCaches,
   resetComputerUseCache,
@@ -24,6 +26,7 @@ import {
   sendWorkerMessage,
   triggerNativeOrcaUi,
   updateBotModelConfig,
+  uploadChatAttachment,
   type OrcaCliRunner
 } from './bot-ops.ts'
 
@@ -411,6 +414,11 @@ describe('bot-ops: bilateral handshake, bot CRUD, chat, and computer-use fallbac
             blocks: [{ type: 'text', text: '请排查布局碰撞问题' }]
           },
           {
+            role: 'system',
+            timestamp: 1700000001500,
+            blocks: [{ type: 'text', text: 'orca · reply-boundary' }]
+          },
+          {
             role: 'reasoning',
             timestamp: 1700000002000,
             blocks: [{ type: 'text', text: '先检查 layout.js 中的包围盒计算。' }]
@@ -574,5 +582,81 @@ describe('bot-ops: bilateral handshake, bot CRUD, chat, and computer-use fallbac
     )
     assert.equal(r2.ok, true)
     assert.deepEqual(calls[1], ['agent', 'send', 'sess-88', '继续执行验证'])
+  })
+
+  test('readLocalImage enforces image allowlist, blocks path traversal, reads local PNG, and delegates remote host reads', async () => {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bots-swarm-img-'))
+    const pngPath = path.join(tmpDir, 'sample.png')
+    const txtPath = path.join(tmpDir, 'secret.txt')
+    const pngBytes = Buffer.from(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    await fsp.writeFile(pngPath, pngBytes)
+    await fsp.writeFile(txtPath, 'nope', 'utf8')
+
+    try {
+      const okLocal = await readLocalImage({ path: `file://${pngPath}`, environment: 'local' })
+      assert.equal(okLocal.ok, true)
+      assert.equal(okLocal.mime, 'image/png')
+      assert.equal(okLocal.dataUrl, `data:image/png;base64,${pngBytes.toString('base64')}`)
+
+      const badExt = await readLocalImage({ path: txtPath, environment: 'local' })
+      assert.equal(badExt.ok, false)
+
+      const traversal = await readLocalImage({ path: '/tmp/../etc/passwd.png', environment: 'local' })
+      assert.equal(traversal.ok, false)
+
+      let remoteCalledEnv = ''
+      const okRemote = await readLocalImage(
+        { path: '/tmp/remote-shot.webp', environment: '1002' },
+        async (env, absPath) => {
+          remoteCalledEnv = `${env}:${absPath}`
+          return { ok: true, data: Buffer.from('WEBP') }
+        }
+      )
+      assert.equal(okRemote.ok, true)
+      assert.equal(okRemote.mime, 'image/webp')
+      assert.equal(remoteCalledEnv, '1002:/tmp/remote-shot.webp')
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('uploadChatAttachment validates extension & size, sanitizes filename, and supports local & remote uploads', async () => {
+    const tmpUploadDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bots-swarm-up-'))
+    const payload = Buffer.from('hello-png-bytes').toString('base64')
+
+    try {
+      const localRes = await uploadChatAttachment(
+        { environment: 'local', fileName: '../../weird shot (1).png', dataBase64: `data:image/png;base64,${payload}` },
+        { localUploadsDir: tmpUploadDir }
+      )
+      assert.equal(localRes.ok, true)
+      assert.equal(localRes.isImage, true)
+      assert.ok(localRes.path?.startsWith(tmpUploadDir))
+      assert.ok(localRes.fileName?.endsWith('.png'))
+      assert.ok(!localRes.fileName?.includes('..'))
+      const written = await fsp.readFile(localRes.path!)
+      assert.equal(Buffer.from(written).toString('utf8'), 'hello-png-bytes')
+
+      const badExt = await uploadChatAttachment(
+        { environment: 'local', fileName: 'exploit.sh', dataBase64: payload },
+        { localUploadsDir: tmpUploadDir }
+      )
+      assert.equal(badExt.ok, false)
+
+      const remoteRes = await uploadChatAttachment(
+        { environment: '1002', fileName: 'report.pdf', dataBase64: payload },
+        {
+          remoteWriter: async (env, stampedName, data) => ({
+            ok: true,
+            path: `/Users/anner/.orca/chat-scratch/swarm-uploads/${env}-${stampedName}-${data.length}`
+          })
+        }
+      )
+      assert.equal(remoteRes.ok, true)
+      assert.equal(remoteRes.isImage, false)
+      assert.ok(remoteRes.path?.includes('1002-'))
+    } finally {
+      await fsp.rm(tmpUploadDir, { recursive: true, force: true })
+    }
   })
 })

@@ -100,4 +100,31 @@ describe('markdown renderer & system noise folding', () => {
     assert.ok(split2.noiseLabel?.includes('Agent Mail'))
     assert.equal(split2.mainText, '请开始执行 v5。')
   })
+
+  test('renders inline images, local image paths, [附件图片], and [Image #N] pills while neutralizing unsafe image URLs', () => {
+    const md = [
+      '![架构图](https://example.com/arch.png)',
+      '',
+      '![实机截图](file:///tmp/v5-auto-layout.png)',
+      '',
+      '[附件图片: /Users/anner/.orca/chat-scratch/swarm-uploads/123-demo.webp]',
+      '',
+      '/tmp/bare-shot.jpg',
+      '',
+      '宿主附带：[image] 与 [Image #2]',
+      '',
+      '![bad](javascript:alert(1)) 和 ![bad2](data:image/svg+xml;base64,PHN2Zz4=)'
+    ].join('\n')
+
+    const html = renderMarkdown(md)
+    assert.ok(html.includes('src="https://example.com/arch.png"'))
+    assert.ok(html.includes('data-lightbox-src="https://example.com/arch.png"'))
+    assert.ok(html.includes('data-local-img-path="/tmp/v5-auto-layout.png"'))
+    assert.ok(html.includes('data-local-img-path="/Users/anner/.orca/chat-scratch/swarm-uploads/123-demo.webp"'))
+    assert.ok(html.includes('data-local-img-path="/tmp/bare-shot.jpg"'))
+    assert.ok(html.includes('<span class="orca-md-img-pill">🖼 图片附件</span>'))
+    assert.ok(html.includes('<span class="orca-md-img-pill">🖼 图片 #2</span>'))
+    assert.ok(!html.includes('javascript:'))
+    assert.ok(!html.includes('data:image/svg+xml'))
+  })
 })

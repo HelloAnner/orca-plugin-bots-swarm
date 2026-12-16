@@ -18,12 +18,14 @@ import {
   prewarmCreateBotCaches,
   readAgentChatHistory,
   readBotSoulAndMemory,
+  readLocalImage,
   readWorkerChatHistory,
   saveBotSoulOrMemory,
   sendAgentChatMessage,
   sendWorkerMessage,
   triggerNativeOrcaUi,
-  updateBotModelConfig
+  updateBotModelConfig,
+  uploadChatAttachment
 } from './bot-ops.ts'
 import { collectSwarmSnapshot, openBotChatInOrca } from './collector.ts'
 import { createEmptyLayout, normalizeLayout } from './correlator.ts'
@@ -592,6 +594,12 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }),
     orca.panels.handle('swarm.mutateBotTool', async (input) => {
       return toPlainJson(await mutateBotMcpTool(input))
+    }),
+    orca.panels.handle('swarm.readLocalImage', async (input) => {
+      return toPlainJson(await readLocalImage(input))
+    }),
+    orca.panels.handle('swarm.uploadChatAttachment', async (input) => {
+      return toPlainJson(await uploadChatAttachment(input))
     })
   )
 

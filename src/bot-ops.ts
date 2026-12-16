@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer'
+import { execFile, spawn } from 'node:child_process'
 import * as fsp from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -25,13 +27,17 @@ import type {
   NativeUiTriggerInput,
   NativeUiTriggerResult,
   ReadChatInput,
+  ReadLocalImageInput,
+  ReadLocalImageResult,
   ReadWorkerChatInput,
   RepoEntry,
   SaveBotFileInput,
   SendChatInput,
   SendChatResult,
   SendWorkerMessageInput,
-  UpdateBotConfigInput
+  UpdateBotConfigInput,
+  UploadChatAttachmentInput,
+  UploadChatAttachmentResult
 } from './protocol.ts'
 import type {
   AgentChatHistoryResult,
@@ -1107,22 +1113,24 @@ export async function readAgentChatHistory(
     }
   }
 
-  const entries: ChatTranscriptEntry[] = (res.data.entries ?? []).map((e) => {
-    const kindRaw = typeof e.kind === 'string' ? e.kind : 'other'
-    const kind: ChatTranscriptEntry['kind'] =
-      kindRaw === 'message' ? 'message' : kindRaw === 'tool' ? 'tool' : 'other'
-    const roleRaw = typeof e.role === 'string' ? e.role.toLowerCase() : undefined
-    const role: ChatTranscriptEntry['role'] =
-      roleRaw === 'user' ? 'user' : roleRaw === 'assistant' ? 'assistant' : roleRaw === 'system' ? 'system' : undefined
-    return {
-      kind,
-      role,
-      text: typeof e.text === 'string' ? e.text : undefined,
-      name: typeof e.name === 'string' ? e.name : undefined,
-      state: typeof e.state === 'string' ? e.state : undefined,
-      timestamp: typeof e.timestamp === 'number' ? e.timestamp : null
-    }
-  })
+  const entries: ChatTranscriptEntry[] = (res.data.entries ?? [])
+    .map((e) => {
+      const kindRaw = typeof e.kind === 'string' ? e.kind : 'other'
+      const kind: ChatTranscriptEntry['kind'] =
+        kindRaw === 'message' ? 'message' : kindRaw === 'tool' ? 'tool' : 'other'
+      const roleRaw = typeof e.role === 'string' ? e.role.toLowerCase() : undefined
+      const role: ChatTranscriptEntry['role'] =
+        roleRaw === 'user' ? 'user' : roleRaw === 'assistant' ? 'assistant' : roleRaw === 'system' ? 'system' : undefined
+      return {
+        kind,
+        role,
+        text: typeof e.text === 'string' ? e.text : undefined,
+        name: typeof e.name === 'string' ? e.name : undefined,
+        state: typeof e.state === 'string' ? e.state : undefined,
+        timestamp: typeof e.timestamp === 'number' ? e.timestamp : null
+      }
+    })
+    .filter((e) => !(e.kind === 'message' && e.role === 'system'))
 
   const stateStr = (res.data.state ?? '').toLowerCase()
   const turnState: AgentChatHistoryResult['turnState'] =
@@ -1256,6 +1264,11 @@ export function parseWorkerReadTranscript(
     const roleRaw = typeof msg.role === 'string' ? msg.role.toLowerCase() : ''
     const ts = typeof msg.timestamp === 'number' ? msg.timestamp : null
     const blocks = Array.isArray(msg.blocks) ? msg.blocks : []
+
+    if (roleRaw === 'system') {
+      // Skip Orca internal reply-boundary & terminal scroll markers
+      continue
+    }
 
     if (roleRaw === 'reasoning') {
       const thoughtText = blocks
@@ -1400,23 +1413,23 @@ export async function readWorkerChatHistory(
     }
   }
 
-  // 3. Graceful metadata synthesis fallback when transcript is completely empty
-  if (entries.length === 0) {
-    const taskPrompt = (input.runObjective || input.title || '').trim()
-    const summaryParts = [
-      (input.lastSummary || '').trim(),
-      input.note && input.note.trim() && input.note.trim() !== (input.lastSummary || '').trim()
-        ? `> 备注：${input.note.trim()}`
-        : ''
-    ].filter(Boolean)
+  // 3. Ensure task prompt context at top & final summary at bottom when long runs truncate earlier turns
+  const hasUserMsg = entries.some((e) => e.kind === 'message' && e.role === 'user')
+  const taskPrompt = (input.runObjective || input.title || '').trim()
+  if (!hasUserMsg && taskPrompt) {
+    entries.unshift({ kind: 'message', role: 'user', text: taskPrompt, timestamp: null })
+  }
 
-    if (taskPrompt) {
-      entries.push({ kind: 'message', role: 'user', text: taskPrompt, timestamp: null })
-    }
-    if (summaryParts.length > 0) {
-      entries.push({ kind: 'message', role: 'assistant', text: summaryParts.join('\n\n'), timestamp: null })
-    }
-    if (entries.length > 0) source = 'fallback'
+  const lastEntry = entries[entries.length - 1]
+  const endsWithAssistant = lastEntry?.kind === 'message' && lastEntry.role === 'assistant'
+  const summaryParts = [
+    (input.lastSummary || '').trim(),
+    input.note && input.note.trim() && input.note.trim() !== (input.lastSummary || '').trim()
+      ? `> 备注：${input.note.trim()}`
+      : ''
+  ].filter(Boolean)
+  if (!endsWithAssistant && summaryParts.length > 0) {
+    entries.push({ kind: 'message', role: 'assistant', text: summaryParts.join('\n\n'), timestamp: null })
   }
 
   const settledStates = new Set(['succeeded', 'failed', 'stopped', 'abandoned', 'cancelled', 'completed'])
@@ -1502,4 +1515,257 @@ export async function sendWorkerMessage(
   }
 
   return { ok: false, message: '该 Worker 当前不可回复（缺少活跃 dispatchId 或会话 ID）' }
+}
+
+// ============================================================================
+// Secure Local/Remote Image Reading & Chat Attachment Upload
+// ============================================================================
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml'
+}
+
+const ALLOWED_ATTACHMENT_EXTS = new Set<string>([
+  ...Object.keys(IMAGE_MIME_BY_EXT),
+  '.pdf',
+  '.md',
+  '.txt',
+  '.json',
+  '.csv',
+  '.xlsx',
+  '.zip'
+])
+
+const MAX_READ_IMAGE_BYTES = 5 * 1024 * 1024 // 5 MiB
+const MAX_UPLOAD_ATTACHMENT_BYTES = 8 * 1024 * 1024 // 8 MiB
+
+export type RemoteImageReader = (
+  env: string,
+  absPath: string,
+  maxBytes: number
+) => Promise<{ ok: true; data: Uint8Array } | { ok: false; error: string }>
+
+export type RemoteAttachmentWriter = (
+  env: string,
+  stampedFileName: string,
+  data: Uint8Array
+) => Promise<{ ok: true; path: string } | { ok: false; error: string }>
+
+function normalizeSafeImagePath(rawInput: string): { ok: true; absPath: string; mime: string } | { ok: false; error: string } {
+  let raw = (rawInput || '').trim()
+  if (!raw) return { ok: false, error: '缺少图片路径' }
+  if (/^file:\/\//i.test(raw)) {
+    raw = raw.replace(/^file:\/\//i, '')
+    try {
+      raw = decodeURIComponent(raw)
+    } catch {
+      return { ok: false, error: '无效的 file:// 路径编码' }
+    }
+  }
+  if (/[\0\r\n]/.test(raw)) {
+    return { ok: false, error: '路径包含非法控制字符' }
+  }
+  if (!raw.startsWith('/')) {
+    return { ok: false, error: '仅允许读取绝对路径图片' }
+  }
+  const segments = raw.split('/')
+  if (segments.includes('..')) {
+    return { ok: false, error: '拒绝包含 .. 的路径遍历请求' }
+  }
+  const normalized = path.resolve(raw)
+  const ext = path.extname(normalized).toLowerCase()
+  const mime = IMAGE_MIME_BY_EXT[ext]
+  if (!mime) {
+    return { ok: false, error: `不支持的图片格式：${ext || '(无扩展名)'}` }
+  }
+  return { ok: true, absPath: normalized, mime }
+}
+
+const defaultRemoteImageReader: RemoteImageReader = async (env, absPath, maxBytes) => {
+  const b64Path = Buffer.from(absPath, 'utf8').toString('base64')
+  const pyCode = [
+    'import base64, os, sys',
+    'p = base64.b64decode(sys.argv[1]).decode("utf-8")',
+    'if not os.path.isfile(p): sys.exit(2)',
+    `if os.path.getsize(p) > ${maxBytes}: sys.exit(3)`,
+    'with open(p, "rb") as f: sys.stdout.write(base64.b64encode(f.read()).decode("ascii"))'
+  ].join('; ')
+  return await new Promise((resolve) => {
+    execFile(
+      'ssh',
+      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', env, '/usr/bin/python3', '-c', pyCode, b64Path],
+      { maxBuffer: 8 * 1024 * 1024, timeout: 10_000 },
+      (err, stdout) => {
+        if (err) {
+          const code = (err as { code?: number })?.code
+          if (code === 2) return resolve({ ok: false, error: '远端图片文件不存在' })
+          if (code === 3) return resolve({ ok: false, error: '远端图片超过 5 MiB 上限' })
+          return resolve({ ok: false, error: err.message })
+        }
+        const buf = Buffer.from(String(stdout || '').trim(), 'base64')
+        if (buf.length === 0) return resolve({ ok: false, error: '远端图片为空' })
+        if (buf.length > maxBytes) return resolve({ ok: false, error: '图片超过 5 MiB 上限' })
+        return resolve({ ok: true, data: buf })
+      }
+    )
+  })
+}
+
+export async function readLocalImage(
+  input: ReadLocalImageInput,
+  remoteReader: RemoteImageReader = defaultRemoteImageReader
+): Promise<ReadLocalImageResult> {
+  const check = normalizeSafeImagePath(input.path)
+  if (!check.ok) return { ok: false, error: check.error }
+
+  const env = (input.environment || 'local').trim()
+  if (env !== 'local') {
+    if (!SAFE_SELECTOR_RE.test(env)) {
+      return { ok: false, error: '无效的远端主机名' }
+    }
+    const remoteRes = await remoteReader(env, check.absPath, MAX_READ_IMAGE_BYTES)
+    if (!remoteRes.ok) return { ok: false, error: remoteRes.error }
+    const b = Buffer.from(remoteRes.data)
+    return {
+      ok: true,
+      mime: check.mime,
+      sizeBytes: b.length,
+      dataUrl: `data:${check.mime};base64,${b.toString('base64')}`
+    }
+  }
+
+  try {
+    const st = await fsp.stat(check.absPath)
+    if (!st.isFile()) return { ok: false, error: '目标路径不是常规文件' }
+    if (st.size > MAX_READ_IMAGE_BYTES) {
+      return { ok: false, error: `图片超过 5 MiB 限制 (${Math.round(st.size / 1024)} KB)` }
+    }
+    const rawBuf = await fsp.readFile(check.absPath)
+    const b = Buffer.from(rawBuf)
+    return {
+      ok: true,
+      mime: check.mime,
+      sizeBytes: b.length,
+      dataUrl: `data:${check.mime};base64,${b.toString('base64')}`
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+function sanitizeAttachmentFileName(rawName: string): { ok: true; stampedName: string; isImage: boolean } | { ok: false; error: string } {
+  const base = path.basename((rawName || '').replace(/\\/g, '/')).trim()
+  if (!base) return { ok: false, error: '缺少附件文件名' }
+  const ext = path.extname(base).toLowerCase()
+  if (!ALLOWED_ATTACHMENT_EXTS.has(ext)) {
+    return { ok: false, error: `不支持的附件扩展名：${ext || '(无扩展名)'}` }
+  }
+  const stemRaw = base.slice(0, base.length - ext.length)
+  const safeStem = stemRaw.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'file'
+  const stampedName = `${Date.now()}-${safeStem}${ext}`
+  return { ok: true, stampedName, isImage: Boolean(IMAGE_MIME_BY_EXT[ext]) }
+}
+
+const defaultRemoteAttachmentWriter: RemoteAttachmentWriter = async (env, stampedFileName, data) => {
+  const b64Name = Buffer.from(stampedFileName, 'utf8').toString('base64')
+  const b64Payload = Buffer.from(data).toString('base64')
+  const pyCode = [
+    'import base64, os, sys',
+    'name = base64.b64decode(sys.argv[1]).decode("utf-8")',
+    'd = os.path.expanduser("~/.orca/chat-scratch/swarm-uploads")',
+    'os.makedirs(d, exist_ok=True)',
+    'p = os.path.join(d, os.path.basename(name))',
+    'raw = base64.b64decode(sys.stdin.read().strip())',
+    'with open(p, "wb") as f: f.write(raw)',
+    'sys.stdout.write(p)'
+  ].join('; ')
+
+  return await new Promise((resolve) => {
+    const child = spawn(
+      'ssh',
+      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', env, '/usr/bin/python3', '-c', pyCode, b64Name],
+      { stdio: ['pipe', 'pipe', 'ignore'] }
+    )
+    let out = ''
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+      resolve({ ok: false, error: '上传附件到远端超时' })
+    }, 15_000)
+
+    child.stdout.on('data', (chunk: Uint8Array | string) => {
+      out += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+    })
+    child.on('error', (err) => {
+      clearTimeout(timer)
+      resolve({ ok: false, error: err.message })
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0 && out.trim()) {
+        resolve({ ok: true, path: out.trim() })
+      } else {
+        resolve({ ok: false, error: `远端写入失败 (exit ${code})` })
+      }
+    })
+    child.stdin.write(b64Payload)
+    child.stdin.end()
+  })
+}
+
+export async function uploadChatAttachment(
+  input: UploadChatAttachmentInput,
+  options?: { localUploadsDir?: string; remoteWriter?: RemoteAttachmentWriter }
+): Promise<UploadChatAttachmentResult> {
+  const nameCheck = sanitizeAttachmentFileName(input.fileName)
+  if (!nameCheck.ok) return { ok: false, error: nameCheck.error }
+
+  const rawB64 = String(input.dataBase64 || '')
+    .trim()
+    .replace(/^data:[^;]+;base64,/i, '')
+  if (!rawB64) return { ok: false, error: '附件内容为空' }
+
+  const buf = Buffer.from(rawB64, 'base64')
+  if (buf.length === 0) return { ok: false, error: '附件解码内容为空' }
+  if (buf.length > MAX_UPLOAD_ATTACHMENT_BYTES) {
+    return { ok: false, error: `附件超过 8 MiB 上限 (${Math.round(buf.length / 1024)} KB)` }
+  }
+
+  const env = (input.environment || 'local').trim()
+  if (env !== 'local') {
+    if (!SAFE_SELECTOR_RE.test(env)) {
+      return { ok: false, error: '无效的远端主机名' }
+    }
+    const writer = options?.remoteWriter ?? defaultRemoteAttachmentWriter
+    const remoteRes = await writer(env, nameCheck.stampedName, buf)
+    if (!remoteRes.ok) return { ok: false, error: remoteRes.error }
+    return {
+      ok: true,
+      path: remoteRes.path,
+      fileName: nameCheck.stampedName,
+      sizeBytes: buf.length,
+      isImage: nameCheck.isImage
+    }
+  }
+
+  try {
+    const destDir =
+      options?.localUploadsDir ?? path.join(os.homedir(), '.orca', 'chat-scratch', 'swarm-uploads')
+    await fsp.mkdir(destDir, { recursive: true })
+    const destPath = path.join(destDir, nameCheck.stampedName)
+    await fsp.writeFile(destPath, buf)
+    return {
+      ok: true,
+      path: destPath,
+      fileName: nameCheck.stampedName,
+      sizeBytes: buf.length,
+      isImage: nameCheck.isImage
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
 }

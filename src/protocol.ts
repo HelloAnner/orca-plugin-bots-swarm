@@ -312,6 +312,35 @@ export interface AnswerNeedsYouInput {
   botName?: string
 }
 
+export interface ReadLocalImageInput {
+  path: string
+  environment?: string
+}
+
+export interface ReadLocalImageResult {
+  ok: boolean
+  dataUrl?: string
+  mime?: string
+  sizeBytes?: number
+  error?: string
+}
+
+export interface UploadChatAttachmentInput {
+  environment?: string
+  fileName: string
+  mimeType?: string
+  dataBase64: string
+}
+
+export interface UploadChatAttachmentResult {
+  ok: boolean
+  path?: string
+  fileName?: string
+  sizeBytes?: number
+  isImage?: boolean
+  error?: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'swarm.getBootstrap': {
@@ -357,6 +386,14 @@ declare module 'orca' {
     'swarm.sendWorkerMessage': {
       input: SendWorkerMessageInput
       output: SendChatResult
+    }
+    'swarm.readLocalImage': {
+      input: ReadLocalImageInput
+      output: ReadLocalImageResult
+    }
+    'swarm.uploadChatAttachment': {
+      input: UploadChatAttachmentInput
+      output: UploadChatAttachmentResult
     }
     'swarm.answerNeedsYou': {
       input: AnswerNeedsYouInput

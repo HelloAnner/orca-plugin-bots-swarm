@@ -106,6 +106,26 @@
       <div class="orca-create-bot-modal" id="createBotModal" role="dialog" aria-modal="true" aria-label="新建 bot"></div>
     </div>
 
+    <!-- Image Lightbox Overlay -->
+    <div class="orca-lightbox-backdrop" id="imageLightboxBackdrop" role="dialog" aria-modal="true" aria-label="图片大图预览">
+      <div class="orca-lightbox-stage">
+        <img id="imageLightboxImg" class="orca-lightbox-img" alt="" />
+        <div class="orca-lightbox-bar">
+          <span id="imageLightboxCap" class="orca-lightbox-cap"></span>
+          <button type="button" class="orca-lightbox-close" id="btnCloseLightbox">关闭 (Esc)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Hidden File Input for Chat Attachments -->
+    <input
+      type="file"
+      id="chatAttachFileInput"
+      multiple
+      accept="image/*,.pdf,.md,.txt,.json,.csv,.xlsx,.zip"
+      style="display:none"
+    />
+
     <!-- Toast -->
     <div class="orca-toast" id="toast"></div>
 
