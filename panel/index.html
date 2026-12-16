@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bots Swarm Sidebar</title>
+    <link rel="stylesheet" href="./panel.css" />
+  </head>
+  <body>
+    <div class="sb-shell">
+      <header class="sb-header">
+        <div class="sb-title-row">
+          <div class="sb-title">
+            <span class="sb-dot"></span>
+            <span>Bots Swarm</span>
+          </div>
+          <button type="button" class="sb-icon-btn" id="btnRefresh" title="刷新实时状态">↻</button>
+        </div>
+        <div class="sb-cta-row">
+          <button type="button" class="sb-btn primary" id="btnOpenCanvas" style="flex: 1">
+            ↗ 打开全宽白板画布
+          </button>
+          <button type="button" class="sb-btn" id="btnNewBot" title="新建 Bot">＋</button>
+        </div>
+      </header>
+
+      <section class="sb-kpi-grid" id="kpiGrid"></section>
+
+      <div class="sb-search-wrap">
+        <input type="search" id="sbSearch" class="sb-search" placeholder="筛选 Bot / 主机 / 状态…" />
+      </div>
+
+      <main class="sb-list" id="botList"></main>
+
+      <footer class="sb-footer" id="sbFooter">正在同步 Orca 运行时…</footer>
+    </div>
+
+    <script type="module" src="./panel.js"></script>
+  </body>
+</html>

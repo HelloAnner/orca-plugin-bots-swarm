@@ -1,0 +1,139 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "bots-swarm",
+  "name": "Bots Swarm",
+  "version": "0.1.0",
+  "description": "Visual blank-canvas panorama of Orca Bots, auto-spawned child workers, and subagents with live conversation glow, animated collaboration arrows, manual wiring, and a right-side inspector.",
+  "author": {
+    "name": "HelloAnner",
+    "url": "https://github.com/HelloAnner"
+  },
+  "repository": "https://github.com/HelloAnner/orca-plugin-bots-swarm",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:read" },
+    { "kind": "history:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "bots-swarm.openCanvas",
+        "title": "Bots Swarm: Open Panoramic Canvas",
+        "when": "global"
+      },
+      {
+        "id": "bots-swarm.refresh",
+        "title": "Bots Swarm: Refresh Live Topology",
+        "when": "global"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "bots-swarm.openCanvas",
+        "key": "Mod+Shift+B",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "bots-swarm-status",
+        "text": "Bots Swarm",
+        "icon": "bot",
+        "tone": "accent",
+        "tooltip": "Open Bots Swarm panoramic canvas (Cmd+Shift+B)",
+        "alignment": "left",
+        "command": "bots-swarm.openCanvas"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "bots-swarm-canvas",
+        "title": "Bots Swarm Canvas",
+        "icon": "assets/icon.png",
+        "extensions": [".botswarm"],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "bots-swarm-new-canvas",
+        "title": "Bots Swarm Canvas",
+        "extension": ".botswarm",
+        "template": "assets/default.botswarm",
+        "icon": "assets/icon.png"
+      }
+    ],
+    "panels": [
+      {
+        "id": "bots-swarm-sidebar",
+        "title": "Bots Swarm",
+        "icon": {
+          "path": "M12 3C8.5 3 6 5.4 6 8.5V10H5a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h1v1a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-1h1a2 2 0 0 0 2-2v-2a2 2 0 0 0-2-2h-1V8.5C18 5.4 15.5 3 12 3ZM9.5 12a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Zm5 0a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
+        "entry": "panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "events": [
+      { "on": "agent.status.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" }
+    ],
+    "hooks": [
+      { "event": "agent.tool.before" },
+      { "event": "agent.tool.after" }
+    ],
+    "settings": [
+      {
+        "key": "refreshIntervalSec",
+        "title": "Live refresh interval (seconds)",
+        "description": "How often Bots Swarm polls Orca CLI across local and paired environments.",
+        "type": "integer",
+        "default": 8,
+        "minimum": 3,
+        "maximum": 60
+      },
+      {
+        "key": "enableRemoteSshProbe",
+        "title": "Probe paired SSH hosts for avatars & subagents",
+        "description": "Optionally run fast non-blocking read-only SSH probes to read remote bot.json avatars, SOUL.md summaries, and subagent logs.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "defaultThemeMode",
+        "title": "Canvas theme mode",
+        "description": "Canvas appearance (follows Orca native light/dark theme by default).",
+        "type": "string",
+        "default": "orca",
+        "enum": ["orca", "light", "dark"],
+        "enumLabels": ["Follow Orca Theme (Default)", "Orca Light", "Orca Dark"]
+      },
+      {
+        "key": "showSettledWorkers",
+        "title": "Expand settled historical workers by default",
+        "description": "When disabled, only live/active child workers auto-expand on the canvas while completed workers stay neatly collapsed inside each Bot card.",
+        "type": "boolean",
+        "default": false
+      }
+    ]
+  }
+}

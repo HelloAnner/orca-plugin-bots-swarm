@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="orca">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bots Swarm</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <!-- Clean Orca-Native Top Bar -->
+    <header class="orca-toolbar" id="toolbar">
+      <div class="orca-tb-left">
+        <span class="orca-brand">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.82">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+          </svg>
+          <span>Bots Swarm</span>
+        </span>
+        <div class="orca-summary-stats" id="metricPills"></div>
+      </div>
+
+      <div class="orca-tb-center">
+        <div class="orca-search-wrap">
+          <span class="orca-search-icon">⌕</span>
+          <input
+            type="search"
+            id="searchInput"
+            class="orca-search-input"
+            placeholder="搜索 Bot 或 Worker…"
+          />
+        </div>
+        <div class="orca-segmented" id="hostFilterGroup"></div>
+        <div class="orca-segmented" id="statusFilterGroup">
+          <button class="orca-seg-btn active" data-status="all">全部</button>
+          <button class="orca-seg-btn" data-status="working">运行中</button>
+          <button class="orca-seg-btn" data-status="needs-you">待确认</button>
+          <button class="orca-seg-btn" data-status="idle">空闲</button>
+        </div>
+      </div>
+
+      <div class="orca-tb-right">
+        <button class="orca-btn primary" id="btnNewBot" title="新建 Bot（优先原生弹窗，无辅助权限自动降级）">
+          ＋ 新建 Bot
+        </button>
+        <button class="orca-btn" id="btnAutoLayout" title="自动整理排版">整理</button>
+        <button class="orca-btn" id="btnFit" title="自适应全图">适配</button>
+        <button class="orca-btn icon-only" id="btnRefresh" title="立即刷新实时状态">↻</button>
+        <button class="orca-btn icon-only" id="btnMoreMenu" title="更多画布操作">⋯</button>
+        <input type="file" id="importFileInput" accept=".json,.botswarm" style="display: none" />
+      </div>
+    </header>
+
+    <!-- Overflow Menu Popover -->
+    <div class="orca-popover" id="morePopover">
+      <button class="orca-menu-item" id="btnAddGroup"><span>＋ 新建分组框</span></button>
+      <button class="orca-menu-item" id="btnTheme"><span>外观主题</span><span id="themeValueLabel" class="orca-muted">跟随 Orca</span></button>
+      <div class="orca-menu-sep"></div>
+      <button class="orca-menu-item" id="btnExport"><span>导出拓扑 JSON</span></button>
+      <button class="orca-menu-item" id="btnImport"><span>导入拓扑 JSON</span></button>
+      <div class="orca-menu-sep"></div>
+      <button class="orca-menu-item" id="btnDemo"><span id="demoMenuLabel">开启 Demo 预览</span></button>
+    </div>
+
+    <!-- Infinite Spatial Canvas -->
+    <main class="orca-viewport" id="viewport">
+      <div class="orca-world" id="world">
+        <div class="orca-groups-layer" id="groupsLayer"></div>
+        <svg class="orca-edges-svg" id="edgesSvg" width="1" height="1"></svg>
+        <div class="orca-nodes-layer" id="nodesLayer"></div>
+        <div class="orca-edge-labels-layer" id="edgeLabelsLayer"></div>
+      </div>
+    </main>
+
+    <!-- Empty State -->
+    <section class="orca-empty-state" id="emptyState">
+      <div style="font-size: 15px; font-weight: 600">尚未发现运行中的 Orca Bot</div>
+      <div class="orca-muted">
+        点击右上角「＋ 新建 Bot」创建新的 Bot，或开启 Demo 预览查看全景拓扑与协作交互。
+      </div>
+      <div class="orca-row" style="margin-top: 4px">
+        <button class="orca-btn primary" id="btnEmptyCreate">＋ 新建 Bot</button>
+        <button class="orca-btn" id="btnEmptyDemo">Demo 预览</button>
+      </div>
+    </section>
+
+    <!-- Bottom Left Controls -->
+    <div class="orca-bottom-bar" id="bottomBar">
+      <button class="orca-btn ghost icon-only" id="btnZoomOut" style="height: 22px; width: 22px">−</button>
+      <span id="zoomLabel" style="min-width: 36px; text-align: center; font-variant-numeric: tabular-nums">100%</span>
+      <button class="orca-btn ghost icon-only" id="btnZoomIn" style="height: 22px; width: 22px">+</button>
+      <div class="orca-divider" style="height: 13px"></div>
+      <span>拖卡片锚点建联 · 滚轮缩放 · 拖空白平移</span>
+    </div>
+
+    <!-- Bottom Right Minimap -->
+    <div class="orca-minimap" id="minimap" title="点击定位画布视角">
+      <canvas id="minimapCanvas" width="336" height="212"></canvas>
+    </div>
+
+    <!-- Right Floating Complete Orca Chat & Inspector Sheet -->
+    <aside class="orca-drawer" id="drawer" aria-label="对话与详情面板"></aside>
+
+    <!-- Modal: Needs-You 1-Click Confirmation -->
+    <div class="orca-modal-backdrop" id="needsModalBackdrop">
+      <div class="orca-modal" id="needsModal"></div>
+    </div>
+
+    <!-- Modal: Create Bot -->
+    <div class="orca-modal-backdrop" id="createBotModalBackdrop">
+      <div class="orca-modal" id="createBotModal"></div>
+    </div>
+
+    <!-- Toast -->
+    <div class="orca-toast" id="toast"></div>
+
+    <script type="module" src="./canvas.js"></script>
+  </body>
+</html>

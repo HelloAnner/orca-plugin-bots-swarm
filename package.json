@@ -1,0 +1,14 @@
+{
+  "name": "orca-plugin-bots-swarm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Visual blank-canvas Orca desktop plugin for multi-Bot topology, live worker/subagent fission, collaboration arrows, and manual relationship design.",
+  "scripts": {
+    "types": "orca plugin types . --json",
+    "typecheck": "npx tsc --noEmit",
+    "validate": "orca plugin validate . --json",
+    "test": "orca plugin test . --json",
+    "check": "orca plugin check . --json"
+  }
+}
