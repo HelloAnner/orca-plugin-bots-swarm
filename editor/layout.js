@@ -724,18 +724,21 @@ function polylineToRoundedSvgPath(points, radius = 10) {
   return parts.join(' ')
 }
 
-function evaluateBestPillAnchor(points, obstacles, placedPills, estPillW = 136, estPillH = 24) {
+function evaluateBestPillAnchor(points, obstacles, placedPills, estPillW = 196, estPillH = 28) {
   const candidates = []
+  const sampleTs = [0.5, 0.36, 0.64, 0.24, 0.76, 0.14, 0.86]
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i]
     const b = points[i + 1]
     const len = Math.hypot(b.x - a.x, b.y - a.y)
     if (len < 22) continue
     const isHoriz = Math.abs(a.y - b.y) < 2
-    for (const t of [0.5, 0.36, 0.64]) {
+    for (const t of sampleTs) {
+      // Avoid cramming pill right onto endpoints/arrowheads
+      if (len * Math.min(t, 1 - t) < 18) continue
       const mx = a.x + (b.x - a.x) * t
       const my = a.y + (b.y - a.y) * t
-      const pillRect = { x: mx - estPillW / 2 - 4, y: my - estPillH / 2 - 4, w: estPillW + 8, h: estPillH + 8 }
+      const pillRect = { x: mx - estPillW / 2 - 6, y: my - estPillH / 2 - 4, w: estPillW + 12, h: estPillH + 8 }
       let obsHits = 0
       for (const r of obstacles) {
         if (rectOverlapsRect(pillRect, r)) obsHits++
@@ -744,9 +747,9 @@ function evaluateBestPillAnchor(points, obstacles, placedPills, estPillW = 136, 
       for (const pr of placedPills) {
         if (rectOverlapsRect(pillRect, pr)) pillHits++
       }
-      const centerBonus = t === 0.5 ? 0 : 14
-      const horizBonus = isHoriz ? 0 : 32
-      const score = obsHits * 6000 + pillHits * 900 + horizBonus + centerBonus - Math.min(len, 240) * 0.12
+      const centerBonus = Math.abs(t - 0.5) * 40
+      const horizBonus = isHoriz ? 0 : 28
+      const score = obsHits * 8000 + pillHits * 1100 + horizBonus + centerBonus - Math.min(len, 260) * 0.12
       candidates.push({ mx, my, score, obsHits, pillHits, pillRect })
     }
   }

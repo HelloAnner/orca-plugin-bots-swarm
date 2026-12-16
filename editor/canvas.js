@@ -947,10 +947,13 @@ function renderCanvas() {
 
     // Tier 2: Chat Chips (Home pinned + recent unclosed chats)
     const { visibleChats } = getVisibleChatsForBot(bot, expandedChatsSet, hiddenChatIdsSet)
+    const activeWorkerChatIds = new Set(
+      (bot.workers || []).filter((w) => w.isActive && w.chatId).map((w) => w.chatId)
+    )
     for (const chat of visibleChats) {
       const cp = chatPositions[`${bot.key}::${chat.id}`]
       if (!cp) continue
-      const isLive = chat.state === 'working'
+      const isLive = chat.state === 'working' || activeWorkerChatIds.has(chat.id)
       const isNeeds = (chat.needsYouCount || 0) > 0 || chat.state === 'blocked'
       const isChatSelected = state.chatModalBotKey === bot.key && state.selectedChatId === chat.id && state.chatModalView === 'chat'
       const leadIcon = chat.home
@@ -1515,11 +1518,14 @@ function renderChatModal() {
     })
   const visibleSidebarChats = allUnclosedChats.filter((c) => c.home || !hiddenSet.has(c.id))
   const hiddenCountForBot = allUnclosedChats.length - visibleSidebarChats.length
+  const activeWorkerChatIds = new Set(
+    (bot.workers || []).filter((w) => w.isActive && w.chatId).map((w) => w.chatId)
+  )
 
   const chatsListHtml = visibleSidebarChats
     .map((c) => {
       const active = state.chatModalView === 'chat' && state.selectedChatId === c.id
-      const isLive = c.state === 'working'
+      const isLive = c.state === 'working' || activeWorkerChatIds.has(c.id)
       const isNeeds = (c.needsYouCount || 0) > 0 || c.state === 'blocked'
       const lead = c.home
         ? `<span class="orca-chat-home-ico">${SVG_HOME_ICON}</span>`
