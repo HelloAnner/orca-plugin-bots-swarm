@@ -469,3 +469,18 @@ export function splitSystemNoise(rawText) {
 
   return { noiseLabel: null, noiseText: null, mainText: text }
 }
+
+/**
+ * Formats an elapsed duration in milliseconds identically to Orca's native
+ * live work timer (`8s`, `14m 11s`, `1h 05m`).
+ */
+export function formatElapsedDuration(elapsedMs) {
+  const totalSec = Math.max(0, Math.floor((Number(elapsedMs) || 0) / 1000))
+  if (totalSec < 60) return `${totalSec}s`
+  const totalMin = Math.floor(totalSec / 60)
+  const sec = totalSec % 60
+  if (totalMin < 60) return `${totalMin}m ${sec}s`
+  const hr = Math.floor(totalMin / 60)
+  const min = totalMin % 60
+  return `${hr}h ${String(min).padStart(2, '0')}m`
+}

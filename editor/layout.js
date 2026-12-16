@@ -455,8 +455,8 @@ export function computeAutoLayout(
   hiddenChatIdsSet = new Set()
 ) {
   const m = getNodeMetrics(viewStyle)
-  const colGapX = viewStyle === 'card' ? 54 : 52
-  const masonryGapY = viewStyle === 'card' ? 36 : 40
+  const colGapX = viewStyle === 'card' ? 68 : 54
+  const masonryGapY = viewStyle === 'card' ? 38 : 40
   const byGroup = new Map()
   for (const bot of bots) {
     const grp = nodeDomains[bot.key] || bot.host || 'local'

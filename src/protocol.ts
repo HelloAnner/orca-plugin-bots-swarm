@@ -267,6 +267,7 @@ export interface ReadChatInput {
   chatId: string
   environment?: string
   limit?: number
+  stateStartedAt?: number | null
 }
 
 export interface ReadWorkerChatInput {
@@ -341,6 +342,18 @@ export interface UploadChatAttachmentResult {
   error?: string
 }
 
+export interface StopSessionInput {
+  kind: 'chat' | 'worker'
+  chatId?: string
+  dispatchId?: string
+  environment?: string
+}
+
+export interface StopSessionResult {
+  ok: boolean
+  message: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'swarm.getBootstrap': {
@@ -394,6 +407,10 @@ declare module 'orca' {
     'swarm.uploadChatAttachment': {
       input: UploadChatAttachmentInput
       output: UploadChatAttachmentResult
+    }
+    'swarm.stopSession': {
+      input: StopSessionInput
+      output: StopSessionResult
     }
     'swarm.answerNeedsYou': {
       input: AnswerNeedsYouInput

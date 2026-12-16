@@ -1,5 +1,5 @@
 import { assert, describe, test } from 'orca/testing'
-import { formatInline, renderMarkdown, splitSystemNoise } from './markdown.js'
+import { formatElapsedDuration, formatInline, renderMarkdown, splitSystemNoise } from './markdown.js'
 
 describe('markdown renderer & system noise folding', () => {
   test('escapes raw HTML / XSS payloads and neutralizes javascript: links', () => {
@@ -126,5 +126,12 @@ describe('markdown renderer & system noise folding', () => {
     assert.ok(html.includes('<span class="orca-md-img-pill">🖼 图片 #2</span>'))
     assert.ok(!html.includes('javascript:'))
     assert.ok(!html.includes('data:image/svg+xml'))
+  })
+
+  test('formatElapsedDuration formats seconds, minutes, and hours identically to Orca', () => {
+    assert.equal(formatElapsedDuration(0), '0s')
+    assert.equal(formatElapsedDuration(8400), '8s')
+    assert.equal(formatElapsedDuration((14 * 60 + 11) * 1000), '14m 11s')
+    assert.equal(formatElapsedDuration((65 * 60 + 4) * 1000), '1h 05m')
   })
 })

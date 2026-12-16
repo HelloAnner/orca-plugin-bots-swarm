@@ -17,12 +17,28 @@ export interface ChatTranscriptEntry {
   timestamp?: number | null
 }
 
+export interface LiveToolStats {
+  readCount: number
+  commandCount: number
+  editCount: number
+  otherCount: number
+  totalCount: number
+  runningTool: string | null
+  latestCommandPreview: string | null
+  isThinking: boolean
+}
+
 export interface AgentChatHistoryResult {
   ok: boolean
   chatId: string
   agent: string
   turnState: 'working' | 'done' | 'unknown'
   entries: ChatTranscriptEntry[]
+  startedAtMs?: number | null
+  completedAtMs?: number | null
+  effectiveModel?: string | null
+  effectiveEffort?: string | null
+  liveStats?: LiveToolStats
   error?: string
 }
 
@@ -30,6 +46,7 @@ export interface WorkerChatHistoryResult extends AgentChatHistoryResult {
   dispatchId: string | null
   source: 'transcript' | 'terminal' | 'agent-read' | 'fallback'
   workerStatus: string | null
+  outcome?: string | null
   liveness: 'live' | 'exited' | 'unknown'
   canReply: boolean
   replyMode: 'dispatch' | 'agent' | 'readonly'

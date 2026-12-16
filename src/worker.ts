@@ -23,6 +23,7 @@ import {
   saveBotSoulOrMemory,
   sendAgentChatMessage,
   sendWorkerMessage,
+  stopActiveSession,
   triggerNativeOrcaUi,
   updateBotModelConfig,
   uploadChatAttachment
@@ -506,7 +507,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return toPlainJson(await focusTarget(input))
     }),
     orca.panels.handle('swarm.readChat', async (input) => {
-      return toPlainJson(await readAgentChatHistory(input))
+      let stateStartedAt = input.stateStartedAt ?? null
+      if (!stateStartedAt && input.chatId) {
+        for (const patch of liveAgentPatches.values()) {
+          if (patch.sessionId === input.chatId && patch.receivedAt) {
+            stateStartedAt = patch.receivedAt
+            break
+          }
+        }
+      }
+      return toPlainJson(await readAgentChatHistory({ ...input, stateStartedAt }))
     }),
     orca.panels.handle('swarm.readWorkerChat', async (input) => {
       return toPlainJson(await readWorkerChatHistory(input))
@@ -600,6 +610,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }),
     orca.panels.handle('swarm.uploadChatAttachment', async (input) => {
       return toPlainJson(await uploadChatAttachment(input))
+    }),
+    orca.panels.handle('swarm.stopSession', async (input) => {
+      const res = await stopActiveSession(input)
+      if (res.ok) scheduleDebouncedRefresh(600)
+      return toPlainJson(res)
     })
   )
 

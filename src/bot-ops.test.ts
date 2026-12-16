@@ -6,6 +6,7 @@ import { assert, describe, test } from 'orca/testing'
 import {
   answerNeedsYouItem,
   buildBilateralEdgeMessages,
+  computeLiveToolStats,
   createBotChat,
   createBotViaOfficialCli,
   deleteBotChat,
@@ -14,6 +15,7 @@ import {
   getPrewarmedReposSnapshot,
   listAgentsAndModels,
   listOrcaRepos,
+  parseTimestampMs,
   prewarmCreateBotCaches,
   parseWorkerReadTranscript,
   readAgentChatHistory,
@@ -24,6 +26,7 @@ import {
   resetComputerUseCache,
   saveBotSoulOrMemory,
   sendWorkerMessage,
+  stopActiveSession,
   triggerNativeOrcaUi,
   updateBotModelConfig,
   uploadChatAttachment,
@@ -210,14 +213,11 @@ describe('bot-ops: bilateral handshake, bot CRUD, chat, and computer-use fallbac
     )
     assert.equal(ans.ok, true)
     assert.equal(ans.requestId, 'req-9')
-    assert.deepEqual(recorded[1], [
-      'agent',
-      'send',
-      'chat-1',
-      '[确认 Item #11] 立即合入 dev',
-      '--environment',
-      '1002'
-    ])
+    assert.ok(recorded.some((c) => c[0] === 'agent' && c[1] === 'show' && c[2] === 'chat-1'))
+    assert.deepEqual(
+      recorded.find((c) => c[0] === 'agent' && c[1] === 'send'),
+      ['agent', 'send', 'chat-1', '[确认 Item #11] 立即合入 dev', '--environment', '1002']
+    )
   })
 
   test('readBotSoulAndMemory & saveBotSoulOrMemory enforce strict ~/.orca/bots path containment', async () => {
@@ -658,5 +658,80 @@ describe('bot-ops: bilateral handshake, bot CRUD, chat, and computer-use fallbac
     } finally {
       await fsp.rm(tmpUploadDir, { recursive: true, force: true })
     }
+  })
+
+  test('readWorkerChatHistory aggregates worker-show telemetry (startedAtMs, model/effort, read/command counts, thinking) and stopActiveSession', async () => {
+    assert.equal(parseTimestampMs('2026-12-16 08:45:57'), Date.parse('2026-12-16T08:45:57Z'))
+
+    const runner: OrcaCliRunner = async (args) => {
+      if (args[1] === 'worker-show') {
+        return {
+          ok: true,
+          data: {
+            dispatch: { id: 'ctx_t1', status: 'dispatched', dispatchedAt: '2026-12-16 08:45:57', completedAt: null },
+            worker: {
+              state: 'working',
+              startOptions: {
+                agent: 'antigravity',
+                launch: { effective: { agent: 'antigravity', model: 'gemini-4-neon', effort: 'xhigh' } }
+              }
+            }
+          } as never
+        }
+      }
+      if (args[1] === 'worker-read') {
+        return {
+          ok: true,
+          data: {
+            source: 'transcript',
+            provider: 'antigravity',
+            status: { worker: 'working', liveness: 'live' },
+            transcript: {
+              messages: [
+                { role: 'user', blocks: [{ type: 'text', text: '优化实时状态' }] },
+                {
+                  role: 'assistant',
+                  blocks: [
+                    { type: 'tool-call', name: 'read_file', input: { Path: '/repo/src/bot-ops.ts' }, state: 'completed' },
+                    { type: 'tool-call', name: 'grep_search', input: { query: 'worker-show' }, state: 'completed' },
+                    { type: 'tool-call', name: 'edit_file', input: { Path: '/repo/editor/canvas.js' }, state: 'completed' },
+                    { type: 'tool-call', name: 'run_command', input: { CommandLine: 'orca plugin test . --json' }, state: 'running' }
+                  ]
+                }
+              ]
+            }
+          } as never
+        }
+      }
+      return { ok: true, data: {} as never }
+    }
+
+    const res = await readWorkerChatHistory({ dispatchId: 'ctx_t1', environment: '1002', isActive: true }, runner)
+    assert.equal(res.startedAtMs, Date.parse('2026-12-16T08:45:57Z'))
+    assert.equal(res.effectiveModel, 'gemini-4-neon')
+    assert.equal(res.effectiveEffort, 'xhigh')
+    assert.equal(res.outcome, 'in_progress')
+    assert.equal(res.liveStats?.readCount, 2)
+    assert.equal(res.liveStats?.commandCount, 1)
+    assert.equal(res.liveStats?.editCount, 1)
+    assert.equal(res.liveStats?.runningTool, 'run_command')
+    assert.equal(res.liveStats?.latestCommandPreview, 'orca plugin test . --json')
+    assert.equal(res.liveStats?.isThinking, true)
+
+    const idleStats = computeLiveToolStats([{ kind: 'message', role: 'assistant', text: 'done' }], false)
+    assert.equal(idleStats.isThinking, false)
+
+    const stopCalls: string[][] = []
+    const stopRunner: OrcaCliRunner = async (args) => {
+      stopCalls.push([...args])
+      return { ok: true, data: {} as never }
+    }
+    const stopW = await stopActiveSession({ kind: 'worker', dispatchId: 'ctx_t1', environment: '1002' }, stopRunner)
+    assert.equal(stopW.ok, true)
+    assert.deepEqual(stopCalls[0], ['orchestration', 'worker-stop', '--dispatch', 'ctx_t1', '--environment', '1002'])
+
+    const stopC = await stopActiveSession({ kind: 'chat', chatId: 'chat-9', environment: 'local' }, stopRunner)
+    assert.equal(stopC.ok, true)
+    assert.ok(stopCalls[1].includes('--now'))
   })
 })

@@ -35,6 +35,8 @@ import type {
   SendChatInput,
   SendChatResult,
   SendWorkerMessageInput,
+  StopSessionInput,
+  StopSessionResult,
   UpdateBotConfigInput,
   UploadChatAttachmentInput,
   UploadChatAttachmentResult
@@ -43,6 +45,7 @@ import type {
   AgentChatHistoryResult,
   ChatTranscriptEntry,
   EdgeRelationKind,
+  LiveToolStats,
   WorkerChatHistoryResult
 } from './types.ts'
 
@@ -1136,12 +1139,134 @@ export async function readAgentChatHistory(
   const turnState: AgentChatHistoryResult['turnState'] =
     stateStr === 'working' ? 'working' : stateStr === 'done' ? 'done' : 'unknown'
 
+  let startedAtMs: number | null = parseTimestampMs(input.stateStartedAt)
+  let effectiveModel: string | null = null
+  if (turnState === 'working') {
+    const showArgs = ['agent', 'show', chatId]
+    if (input.environment && input.environment !== 'local' && SAFE_SELECTOR_RE.test(input.environment)) {
+      showArgs.push('--environment', input.environment)
+    }
+    const showRes = await runner<{
+      places?: Array<{ updatedAt?: number | string; model?: string }>
+    }>(showArgs, 6000).catch(() => ({ ok: false as const, error: 'timeout' }))
+    if (showRes.ok && Array.isArray(showRes.data?.places) && showRes.data.places.length > 0) {
+      const p0 = showRes.data.places[0]
+      if (!startedAtMs) startedAtMs = parseTimestampMs(p0?.updatedAt)
+      if (typeof p0?.model === 'string' && p0.model) effectiveModel = p0.model
+    }
+  }
+  if (!startedAtMs) {
+    // Fallback to the latest user turn timestamp or earliest timestamp in entries
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i].kind === 'message' && entries[i].role === 'user' && entries[i].timestamp) {
+        startedAtMs = entries[i].timestamp ?? null
+        break
+      }
+    }
+    if (!startedAtMs) {
+      const firstTs = entries.find((e) => typeof e.timestamp === 'number' && e.timestamp > 0)?.timestamp
+      startedAtMs = firstTs ?? null
+    }
+  }
+
+  const liveStats = computeLiveToolStats(entries, turnState === 'working')
+
   return {
     ok: true,
     chatId: res.data.orcaSessionId || chatId,
     agent: res.data.agent || '',
     turnState,
-    entries
+    entries,
+    startedAtMs,
+    effectiveModel,
+    liveStats
+  }
+}
+
+export function parseTimestampMs(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    return val < 1e12 ? Math.round(val * 1000) : Math.round(val)
+  }
+  if (typeof val === 'string') {
+    const s = val.trim()
+    if (!s) return null
+    // SQLite UTC timestamps like "2026-12-16 08:45:57" -> treat explicitly as UTC
+    const isoLike = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)
+      ? `${s.replace(' ', 'T')}${/[zZ]|[+-]\d{2}:?\d{2}$/.test(s) ? '' : 'Z'}`
+      : s
+    const parsed = Date.parse(isoLike)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+const READ_TOOL_RE =
+  /^(read_file|view_file|view_file_outline|view_code_item|grep_search|find_by_name|list_dir|glob|read|search|find|rg|cat|ls)$/i
+const CMD_TOOL_RE =
+  /^(execute|run_command|bash|shell|command_status|terminal|exec|sh)$/i
+const EDIT_TOOL_RE =
+  /^(edit_file|write_file|multi_replace_file_content|replace_file_content|diff|apply_patch|write|edit|notebook_edit)$/i
+
+export function computeLiveToolStats(
+  entries: readonly ChatTranscriptEntry[],
+  isWorking: boolean
+): LiveToolStats {
+  let readCount = 0
+  let commandCount = 0
+  let editCount = 0
+  let otherCount = 0
+  let runningTool: string | null = null
+  let latestCommandPreview: string | null = null
+  let latestAnyDetail: string | null = null
+
+  for (const e of entries) {
+    if (e.kind !== 'tool') continue
+    const name = (e.name || '').trim()
+    const detail = (e.detail || '').trim() || null
+    if (READ_TOOL_RE.test(name)) {
+      readCount++
+    } else if (CMD_TOOL_RE.test(name)) {
+      commandCount++
+      if (detail) latestCommandPreview = detail
+    } else if (EDIT_TOOL_RE.test(name)) {
+      editCount++
+    } else {
+      otherCount++
+    }
+    if (detail) latestAnyDetail = detail
+    if ((e.state || '').toLowerCase() === 'running') {
+      runningTool = name || 'tool'
+      if (detail) latestCommandPreview = detail
+    }
+  }
+
+  const totalCount = readCount + commandCount + editCount + otherCount
+  const last = entries[entries.length - 1]
+  if (!latestCommandPreview && latestAnyDetail) {
+    latestCommandPreview = latestAnyDetail
+  }
+  if (latestCommandPreview && latestCommandPreview.length > 84) {
+    latestCommandPreview = `${latestCommandPreview.slice(0, 83)}…`
+  }
+
+  const isThinking = Boolean(
+    isWorking &&
+      (!last ||
+        last.kind === 'reasoning' ||
+        last.kind === 'tool' ||
+        (last.kind === 'message' && last.role === 'user') ||
+        runningTool !== null)
+  )
+
+  return {
+    readCount,
+    commandCount,
+    editCount,
+    otherCount,
+    totalCount,
+    runningTool,
+    latestCommandPreview,
+    isThinking
   }
 }
 
@@ -1354,16 +1479,54 @@ export async function readWorkerChatHistory(
   let source: WorkerChatHistoryResult['source'] = 'fallback'
   let agent = input.agent || ''
   let workerStatus: string | null = input.state ?? null
+  let outcome: string | null = null
   let liveness: WorkerChatHistoryResult['liveness'] = input.isActive ? 'live' : 'unknown'
   let isReleased = false
+  let startedAtMs: number | null = null
+  let completedAtMs: number | null = null
+  let effectiveModel: string | null = null
+  let effectiveEffort: string | null = null
   let lastError: string | undefined
 
-  // 1. Primary path: official `orca orchestration worker-read --dispatch <id>`
+  // 1. Primary path: official `orca orchestration worker-read` + `worker-show --full` in parallel
   if (dispatchId) {
-    const args = ['orchestration', 'worker-read', '--dispatch', dispatchId, '--limit', String(limit)]
-    if (env) args.push('--environment', env)
+    const readArgs = ['orchestration', 'worker-read', '--dispatch', dispatchId, '--limit', String(limit)]
+    const showArgs = ['orchestration', 'worker-show', '--dispatch', dispatchId, '--full']
+    if (env) {
+      readArgs.push('--environment', env)
+      showArgs.push('--environment', env)
+    }
 
-    const res = await runner<Record<string, unknown>>(args, 12_000)
+    const [res, showRes] = await Promise.all([
+      runner<Record<string, unknown>>(readArgs, 12_000),
+      runner<Record<string, unknown>>(showArgs, 8_000).catch(() => ({ ok: false as const, error: 'worker-show failed' }))
+    ])
+
+    if (showRes.ok && showRes.data && typeof showRes.data === 'object') {
+      const sd = showRes.data
+      const disp = (sd.dispatch && typeof sd.dispatch === 'object' ? sd.dispatch : {}) as Record<string, unknown>
+      const wk = (sd.worker && typeof sd.worker === 'object' ? sd.worker : {}) as Record<string, unknown>
+      const startOpts = (wk.startOptions && typeof wk.startOptions === 'object' ? wk.startOptions : {}) as Record<string, unknown>
+      const launch = (startOpts.launch && typeof startOpts.launch === 'object' ? startOpts.launch : {}) as Record<string, unknown>
+      const eff = (launch.effective && typeof launch.effective === 'object' ? launch.effective : {}) as Record<string, unknown>
+      const reqLaunch = (launch.requested && typeof launch.requested === 'object' ? launch.requested : {}) as Record<string, unknown>
+
+      startedAtMs = parseTimestampMs(disp.dispatchedAt ?? disp.createdAt)
+      completedAtMs = parseTimestampMs(disp.completedAt)
+      if (typeof eff.agent === 'string' && eff.agent) agent = eff.agent
+      else if (typeof startOpts.agent === 'string' && startOpts.agent && !agent) agent = startOpts.agent
+      if (typeof eff.model === 'string' && eff.model) effectiveModel = eff.model
+      else if (typeof reqLaunch.model === 'string' && reqLaunch.model) effectiveModel = reqLaunch.model
+      if (typeof eff.effort === 'string' && eff.effort) effectiveEffort = eff.effort
+      else if (typeof reqLaunch.effort === 'string' && reqLaunch.effort) effectiveEffort = reqLaunch.effort
+
+      if (typeof disp.status === 'string') {
+        if (disp.status === 'dispatched' && !completedAtMs) outcome = 'in_progress'
+        else outcome = disp.status
+      }
+      if (typeof wk.state === 'string' && !workerStatus) workerStatus = wk.state
+    }
+
     if (res.ok && res.data && typeof res.data === 'object') {
       const d = res.data
       if (typeof d.provider === 'string' && d.provider) agent = d.provider
@@ -1375,6 +1538,7 @@ export async function readWorkerChatHistory(
 
       if (typeof statusObj.worker === 'string') workerStatus = statusObj.worker
       else if (typeof stageObj.worker === 'string') workerStatus = stageObj.worker
+      if (typeof projObj.outcome === 'string' && projObj.outcome) outcome = projObj.outcome
 
       const liveStr = String(statusObj.liveness ?? liveObj.verdict ?? '').toLowerCase()
       if (liveStr === 'live') liveness = 'live'
@@ -1456,6 +1620,24 @@ export async function readWorkerChatHistory(
       ? 'done'
       : 'unknown'
 
+  if (!startedAtMs) {
+    const firstTs = entries.find((e) => typeof e.timestamp === 'number' && e.timestamp > 0)?.timestamp
+    startedAtMs = firstTs ?? null
+  }
+  if (!completedAtMs && isSettled) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (typeof entries[i].timestamp === 'number' && (entries[i].timestamp ?? 0) > 0) {
+        completedAtMs = entries[i].timestamp ?? null
+        break
+      }
+    }
+  }
+  if (!outcome) {
+    outcome = isLive ? 'in_progress' : workerStatus || (isSettled ? 'succeeded' : null)
+  }
+
+  const liveStats = computeLiveToolStats(entries, isLive || outcome === 'in_progress')
+
   return {
     ok: entries.length > 0 || !lastError,
     chatId: orcaSessionId || dispatchId || '',
@@ -1465,11 +1647,52 @@ export async function readWorkerChatHistory(
     entries,
     source,
     workerStatus,
+    outcome,
     liveness,
     canReply,
     replyMode,
+    startedAtMs,
+    completedAtMs,
+    effectiveModel,
+    effectiveEffort,
+    liveStats,
     ...(entries.length === 0 && lastError ? { error: lastError } : {})
   }
+}
+
+export async function stopActiveSession(
+  input: StopSessionInput,
+  runner: OrcaCliRunner = runOrcaJson
+): Promise<StopSessionResult> {
+  const env =
+    input.environment && input.environment !== 'local'
+      ? SAFE_SELECTOR_RE.test(input.environment)
+        ? input.environment
+        : null
+      : null
+  if (input.environment && input.environment !== 'local' && !env) {
+    return { ok: false, message: '无效的环境标识符' }
+  }
+
+  if (input.kind === 'worker' && input.dispatchId?.trim()) {
+    const args = ['orchestration', 'worker-stop', '--dispatch', input.dispatchId.trim()]
+    if (env) args.push('--environment', env)
+    const res = await runner<unknown>(args, 12_000)
+    return res.ok
+      ? { ok: true, message: '已发送 Worker 停止指令' }
+      : { ok: false, message: `停止 Worker 失败：${res.error}` }
+  }
+
+  if (input.chatId?.trim()) {
+    const args = ['agent', 'send', input.chatId.trim(), '请立即停止当前回合执行。', '--now']
+    if (env) args.push('--environment', env)
+    const res = await runner<unknown>(args, 10_000)
+    return res.ok
+      ? { ok: true, message: '已通过 --now 发送即时停止指令' }
+      : { ok: false, message: `发送停止指令失败：${res.error}` }
+  }
+
+  return { ok: false, message: '缺少可停止的会话或 Dispatch ID' }
 }
 
 export async function sendWorkerMessage(

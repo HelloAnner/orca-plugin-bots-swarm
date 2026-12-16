@@ -1505,6 +1505,7 @@ html[data-theme="orca"].dark .orca-token-tile {
 }
 
 .orca-edge-pill-text {
+  max-width: 136px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -3107,6 +3108,316 @@ html[data-theme="orca"].dark .orca-native-composer-card {
 
 .orca-lightbox-close:hover {
   background: rgba(255, 255, 255, 0.24);
+}
+
+/* ===== 1:1 Orca Native Live Running Telemetry, Context Row, Running Pill & Stop Button ===== */
+.orca-worker-ctx-row {
+  border-bottom: 1px solid var(--border);
+  background: var(--orca-background, var(--card));
+  padding: 0 22px;
+  flex-shrink: 0;
+}
+
+.orca-worker-ctx-row summary {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted-fg);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.orca-worker-ctx-row summary::-webkit-details-marker {
+  display: none;
+}
+
+.orca-worker-ctx-row summary:hover {
+  color: var(--fg);
+}
+
+.orca-worker-ctx-bot {
+  font-weight: 550;
+  color: var(--fg-secondary);
+  flex-shrink: 0;
+}
+
+.orca-worker-ctx-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.orca-worker-ctx-chev {
+  font-size: 14px;
+  color: var(--faint-fg);
+  transition: transform 120ms ease;
+}
+
+.orca-worker-ctx-row[open] .orca-worker-ctx-chev {
+  transform: rotate(90deg);
+}
+
+.orca-worker-ctx-detail {
+  padding: 6px 0 11px 25px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted-fg);
+}
+
+.orca-live-telemetry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 6px;
+}
+
+.orca-live-elapsed {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted-fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.orca-live-tools-disclosure {
+  border: none;
+  background: transparent;
+}
+
+.orca-live-tools-disclosure summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--muted-fg);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  padding: 2px 0;
+  line-height: 1.5;
+}
+
+.orca-live-tools-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.orca-live-tools-disclosure summary:hover {
+  color: var(--fg);
+}
+
+.orca-live-tools-ico {
+  flex-shrink: 0;
+  color: var(--faint-fg);
+  display: inline-flex;
+  align-items: center;
+}
+
+.orca-live-tools-text {
+  font-weight: 450;
+  color: var(--fg-secondary);
+  flex-shrink: 0;
+}
+
+.orca-live-tools-cmd {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--faint-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.orca-live-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--muted-fg);
+  padding: 2px 0;
+}
+
+@keyframes orca-spin {
+  to { transform: rotate(360deg); }
+}
+
+.orca-think-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.7px solid var(--border-strong);
+  border-top-color: var(--muted-fg);
+  animation: orca-spin 0.9s linear infinite;
+  flex-shrink: 0;
+}
+
+/* Floating Running Workers Capsule Centered Directly Above Composer Card */
+.orca-running-pill-wrap {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.orca-running-pill {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--orca-card, var(--card));
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+  color: var(--fg-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+}
+
+.orca-running-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--fg);
+  background: var(--muted);
+}
+
+.orca-running-pill-ico {
+  font-size: 12px;
+  letter-spacing: -1px;
+  color: var(--sig-live);
+}
+
+.orca-running-pill-chev {
+  font-size: 11px;
+  color: var(--faint-fg);
+}
+
+.orca-running-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 280px;
+  max-width: 420px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--orca-card, var(--card));
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 30;
+}
+
+.orca-running-pop.is-open {
+  display: flex;
+}
+
+.orca-running-pop-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 7px 10px;
+  border-radius: 8px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.orca-running-pop-item:hover {
+  background: var(--muted);
+}
+
+/* Composer Shield Icon, Context Ring & Dark Rounded Square Stop Button */
+.orca-composer-shield-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--muted-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+
+.orca-composer-shield-btn:hover {
+  background: var(--muted);
+  color: var(--fg);
+}
+
+.orca-composer-ring {
+  width: 18px;
+  height: 18px;
+  color: var(--faint-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.orca-composer-stop-btn {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 10px;
+  background: var(--primary, #18181b);
+  color: var(--primary-fg, #ffffff);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  transition: opacity 110ms ease, transform 100ms ease;
+}
+
+.orca-composer-stop-btn:hover {
+  opacity: 0.88;
+}
+
+.orca-composer-stop-btn:active {
+  transform: scale(0.95);
+}
+
+.orca-composer-stop-sq {
+  width: 10px;
+  height: 10px;
+  border-radius: 2.5px;
+  background: currentColor;
+}
+
+.orca-msg-user-media {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.orca-msg-user-media .orca-md-img-card {
+  margin: 0;
+  max-width: 240px;
+}
+
+.orca-msg-user-media .orca-md-img {
+  max-height: 168px;
 }
 
 .orca-readonly-footer {
