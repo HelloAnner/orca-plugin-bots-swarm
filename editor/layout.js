@@ -203,7 +203,7 @@ export function computeAutoLayout(
       return a.name.localeCompare(b.name)
     })
 
-    const cols = grpBots.length <= 2 ? 1 : grpBots.length <= 6 ? 2 : grpBots.length <= 12 ? 3 : 4
+    const cols = grpBots.length <= 3 ? 1 : grpBots.length <= 6 ? 2 : grpBots.length <= 12 ? 3 : 4
     const rows = Math.ceil(grpBots.length / cols)
     let curY = baseTopY + m.padTop
     let maxZoneRight = cursorX + m.padX + m.nodeW

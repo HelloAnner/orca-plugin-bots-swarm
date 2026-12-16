@@ -615,11 +615,20 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
         home: Boolean(c.home),
         closed: Boolean(c.closed),
         lastActivityAt: c.lastActivityAt ?? listAgent?.updatedAt ?? null,
-        lastAsked: truncate(c.lastAsked, 200),
-        lastSaid: truncate(c.lastSaid ?? listAgent?.lastAssistantMessage, 220),
+        lastAsked: truncate(c.lastAsked, 96),
+        lastSaid: truncate(c.lastSaid ?? listAgent?.lastAssistantMessage, 110),
         state
       }
     })
+    // Keep Home + active chats + up to 5 most recent chats so high-frequency snapshots stay ultra-slim (< 30 KiB)
+    const rankedChats = [...chats].sort((a, b) => {
+      if (a.home !== b.home) return a.home ? -1 : 1
+      const aAct = a.state === 'working' || a.state === 'blocked' ? 1 : 0
+      const bAct = b.state === 'working' || b.state === 'blocked' ? 1 : 0
+      if (aAct !== bAct) return bAct - aAct
+      return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
+    })
+    const slimChats = rankedChats.slice(0, 6)
 
     // Also bind all agents inside homeWorktree to this bot even if chats weren't returned
     if (homeWorktree) {
@@ -705,12 +714,14 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
     }
 
     const latestChat = [...chats].sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0]
-    const latestSnippet =
+    const latestSnippet = truncate(
       latestChat?.lastSaid ||
-      latestChat?.lastAsked ||
-      items.find((i) => i.status === 'needs-you')?.questionText ||
-      items.find((i) => i.waitText)?.waitText ||
-      null
+        latestChat?.lastAsked ||
+        items.find((i) => i.status === 'needs-you')?.questionText ||
+        items.find((i) => i.waitText)?.waitText ||
+        null,
+      100
+    )
 
     const botNode: BotNode = {
       key,
@@ -724,8 +735,8 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
       avatar,
       avatarKey,
       avatarDataUri: null,
-      specialty: truncate(rawBot.specialty ?? meta?.soulSummary, 160),
-      soulPreview: meta?.soulPreview ?? null,
+      specialty: truncate(rawBot.specialty ?? meta?.soulSummary, 120),
+      soulPreview: truncate(meta?.soulPreview, 180),
       worktreeId: homeWorktree?.worktreeId ?? null,
       path: homeWorktree?.path ?? meta?.dirPath ?? null,
       domain: hostDisplay,
@@ -742,7 +753,7 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
       subagentCount: 0,
       lastActivityAt: homeWorktree?.lastActivityAt ?? latestChat?.lastActivityAt ?? null,
       latestSnippet,
-      chats,
+      chats: slimChats,
       items,
       workers: [],
       directSubagents: []
@@ -1122,6 +1133,10 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
 
     bot.activeWorkerCount = bot.workers.filter((w) => w.isActive).length
     bot.settledWorkerCount = bot.workers.length - bot.activeWorkerCount
+    // Keep ALL active workers + up to 4 most recent settled workers in snapshot payload so pushes stay < 30 KiB
+    const activeW = bot.workers.filter((w) => w.isActive)
+    const recentSettledW = bot.workers.filter((w) => !w.isActive).slice(0, 4)
+    bot.workers = [...activeW, ...recentSettledW]
     bot.subagentCount = subTotal
 
     const hasBlockedChat = bot.chats.some((c) => c.state === 'blocked')
