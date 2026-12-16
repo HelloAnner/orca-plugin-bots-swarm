@@ -27,10 +27,26 @@ export interface FocusActionResult {
   message: string
 }
 
+export interface OpenCanvasInput {
+  fromRightSidebar?: boolean
+  fullscreen?: boolean
+}
+
 export interface OpenCanvasResult {
   ok: boolean
   workspaceId?: string
   path?: string
+  fullscreen?: boolean
+  message: string
+}
+
+export interface ToggleSidebarsInput {
+  mode: 'toggle-left' | 'toggle-right' | 'fullscreen' | 'restore'
+}
+
+export interface ToggleSidebarsResult {
+  ok: boolean
+  leftCollapsed: boolean
   message: string
 }
 
@@ -229,8 +245,12 @@ declare module 'orca' {
       output: { ok: true; layout: GlobalLayoutState }
     }
     'swarm.openCanvas': {
-      input: undefined
+      input: OpenCanvasInput | undefined
       output: OpenCanvasResult
+    }
+    'swarm.toggleSidebars': {
+      input: ToggleSidebarsInput
+      output: ToggleSidebarsResult
     }
     'swarm.focusTarget': {
       input: FocusActionInput

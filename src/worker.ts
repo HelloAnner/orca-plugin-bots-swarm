@@ -20,7 +20,14 @@ import {
 import { collectSwarmSnapshot, openBotChatInOrca } from './collector.ts'
 import { createEmptyLayout, normalizeLayout } from './correlator.ts'
 import './protocol.ts'
-import type { FocusActionInput, FocusActionResult, OpenCanvasResult } from './protocol.ts'
+import type {
+  FocusActionInput,
+  FocusActionResult,
+  OpenCanvasInput,
+  OpenCanvasResult,
+  ToggleSidebarsInput,
+  ToggleSidebarsResult
+} from './protocol.ts'
 import type {
   GlobalLayoutState,
   HookSubagentObservation,
@@ -50,6 +57,10 @@ let disableAutoCollectForTest = false
 
 export function configureWorkerForTest(options: { disableAutoCollect?: boolean }): void {
   disableAutoCollectForTest = Boolean(options.disableAutoCollect)
+}
+
+function toPlainJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
 }
 
 function readSettingsDefaults(raw: Record<string, unknown>): SwarmSettings {
@@ -98,6 +109,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let currentLayout: GlobalLayoutState = createEmptyLayout()
   let latestSnapshot: SwarmSnapshot | null = null
   let refreshInFlight: Promise<SwarmSnapshot> | null = null
+  let leftSidebarCollapsedBySwarm = false
 
   async function loadSettings(): Promise<SwarmSettings> {
     try {
@@ -122,9 +134,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   async function persistGlobalLayout(next: GlobalLayoutState): Promise<GlobalLayoutState> {
-    const normalized = JSON.parse(
-      JSON.stringify(normalizeLayout({ ...next, updatedAt: Date.now() }))
-    ) as GlobalLayoutState
+    const normalized = toPlainJson(normalizeLayout({ ...next, updatedAt: Date.now() }))
     currentLayout = normalized
     await orca.storage.set(STORAGE_LAYOUT_KEY, normalized as unknown as Parameters<typeof orca.storage.set>[1])
     orca.panels.post('swarm.layoutUpdated', normalized)
@@ -173,10 +183,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         hookSubagents: Array.from(hookSubagents.values())
       })
       if (workerDisposed) return snap
-      latestSnapshot = snap
-      orca.panels.post('swarm.snapshot', snap)
-      await updateStatusBar(snap)
-      return snap
+      const cleanSnap = toPlainJson(snap)
+      latestSnapshot = cleanSnap
+      orca.panels.post('swarm.snapshot', cleanSnap)
+      await updateStatusBar(cleanSnap)
+      return cleanSnap
     })()
 
     refreshInFlight = task
@@ -199,7 +210,56 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }, delayMs)
   }
 
-  async function openCanvasEditor(): Promise<OpenCanvasResult> {
+  async function toggleSidebars(input: ToggleSidebarsInput): Promise<ToggleSidebarsResult> {
+    try {
+      if (input.mode === 'toggle-left') {
+        await orca.host.call('commands.run', { action: 'sidebar.left.toggle' })
+        leftSidebarCollapsedBySwarm = !leftSidebarCollapsedBySwarm
+        return toPlainJson({
+          ok: true,
+          leftCollapsed: leftSidebarCollapsedBySwarm,
+          message: leftSidebarCollapsedBySwarm ? '已收起左侧边栏' : '已展开左侧边栏'
+        })
+      }
+      if (input.mode === 'toggle-right') {
+        await orca.host.call('commands.run', { action: 'sidebar.right.toggle' })
+        return toPlainJson({
+          ok: true,
+          leftCollapsed: leftSidebarCollapsedBySwarm,
+          message: '已切换右侧边栏'
+        })
+      }
+      if (input.mode === 'fullscreen') {
+        if (!leftSidebarCollapsedBySwarm) {
+          await orca.host.call('commands.run', { action: 'sidebar.left.toggle' })
+          leftSidebarCollapsedBySwarm = true
+        }
+        return toPlainJson({
+          ok: true,
+          leftCollapsed: leftSidebarCollapsedBySwarm,
+          message: '已进入全屏画布模式'
+        })
+      }
+      // restore
+      if (leftSidebarCollapsedBySwarm) {
+        await orca.host.call('commands.run', { action: 'sidebar.left.toggle' })
+        leftSidebarCollapsedBySwarm = false
+      }
+      return toPlainJson({
+        ok: true,
+        leftCollapsed: leftSidebarCollapsedBySwarm,
+        message: '已恢复侧边栏'
+      })
+    } catch (err) {
+      return toPlainJson({
+        ok: false,
+        leftCollapsed: leftSidebarCollapsedBySwarm,
+        message: err instanceof Error ? err.message : String(err)
+      })
+    }
+  }
+
+  async function openCanvasEditor(options?: OpenCanvasInput): Promise<OpenCanvasResult> {
     try {
       const [ctx, listRes] = await Promise.all([
         orca.host.call('workspace.readContext').catch(() => null),
@@ -217,10 +277,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         focusedWs
 
       if (!targetWs) {
-        return {
+        return toPlainJson({
           ok: false,
           message: '当前没有打开的本地工作区，请先打开一个项目工作区或通过标签栏 + 新建 Bots Swarm Canvas。'
-        }
+        })
       }
 
       const relPath = `${CANVAS_DIR_NAME}/${CANVAS_FILE_NAME}`
@@ -241,29 +301,48 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         await fsp.writeFile(canvasFilePath, `${docPayload}\n`, 'utf8')
       }
 
+      // If currently viewing a different workspace (e.g. a remote Bot chat), focus the host workspace first
+      if (ctx?.workspaceId !== targetWs.id) {
+        await orca.host.call('workspace.open', { workspaceId: targetWs.id }).catch(() => {})
+      }
+
       try {
         await orca.host.call('editor.open', {
           workspaceId: targetWs.id,
           path: relPath
         })
       } catch {
-        // Fallback to absolute path if host expects full path
         await orca.host.call('editor.open', {
           workspaceId: targetWs.id,
           path: path.join(targetWs.path, CANVAS_DIR_NAME, CANVAS_FILE_NAME)
         })
       }
 
-      return {
+      // Expand into true full-window canvas by collapsing sidebars
+      const wantFullscreen = options?.fullscreen !== false
+      if (options?.fromRightSidebar) {
+        await orca.host.call('commands.run', { action: 'sidebar.right.toggle' }).catch(() => {})
+      }
+      if (wantFullscreen && !leftSidebarCollapsedBySwarm) {
+        await orca.host
+          .call('commands.run', { action: 'sidebar.left.toggle' })
+          .then(() => {
+            leftSidebarCollapsedBySwarm = true
+          })
+          .catch(() => {})
+      }
+
+      return toPlainJson({
         ok: true,
         workspaceId: targetWs.id,
         path: relPath,
-        message: `Opened Bots Swarm canvas in ${targetWs.name}`
-      }
+        fullscreen: leftSidebarCollapsedBySwarm,
+        message: `Opened Bots Swarm fullscreen canvas in ${targetWs.name}`
+      })
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       orca.log(`openCanvas failed: ${msg}`)
-      return { ok: false, message: `无法打开全宽画布：${msg}` }
+      return toPlainJson({ ok: false, message: `无法打开全屏画布：${msg}` })
     }
   }
 
@@ -318,52 +397,54 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     })
   )
 
-  // Register Panel & Editor RPC handlers
+  // Register Panel & Editor RPC handlers (all outputs normalized via toPlainJson to satisfy Orca's strict JSON IPC)
   disposables.push(
     orca.panels.handle('swarm.getBootstrap', async (input) => {
       const [snapshot, computerUse] = await Promise.all([
         latestSnapshot && !input?.forceRefresh ? Promise.resolve(latestSnapshot) : refreshSnapshot(true),
         checkComputerUseStatus()
       ])
-      return {
+      return toPlainJson({
         snapshot,
         layout: currentLayout,
         settings: currentSettings,
         computerUse
-      }
+      })
     }),
     orca.panels.handle('swarm.refresh', async () => {
-      return await refreshSnapshot(true)
+      return toPlainJson(await refreshSnapshot(true))
     }),
     orca.panels.handle('swarm.saveLayout', async (input) => {
       const saved = await persistGlobalLayout(input.layout)
-      return { ok: true as const, layout: saved }
+      return toPlainJson({ ok: true as const, layout: saved })
     }),
-    orca.panels.handle('swarm.openCanvas', async () => {
-      return await openCanvasEditor()
+    orca.panels.handle('swarm.openCanvas', async (input) => {
+      return await openCanvasEditor(input)
+    }),
+    orca.panels.handle('swarm.toggleSidebars', async (input) => {
+      return await toggleSidebars(input)
     }),
     orca.panels.handle('swarm.focusTarget', async (input) => {
-      return await focusTarget(input)
+      return toPlainJson(await focusTarget(input))
     }),
     orca.panels.handle('swarm.readChat', async (input) => {
-      return await readAgentChatHistory(input)
+      return toPlainJson(await readAgentChatHistory(input))
     }),
     orca.panels.handle('swarm.sendChat', async (input) => {
       const res = await sendAgentChatMessage(input)
       if (res.ok) scheduleDebouncedRefresh(600)
-      return res
+      return toPlainJson(res)
     }),
     orca.panels.handle('swarm.answerNeedsYou', async (input) => {
       const res = await answerNeedsYouItem(input)
       if (res.ok) scheduleDebouncedRefresh(500)
-      return res
+      return toPlainJson(res)
     }),
     orca.panels.handle('swarm.previewEdgeHandshake', async (input) => {
-      return buildBilateralEdgeMessages(input)
+      return toPlainJson(buildBilateralEdgeMessages(input))
     }),
     orca.panels.handle('swarm.confirmEdgeHandshake', async (input) => {
       const outcome = await deliverBilateralEdgeHandshake(input)
-      // Update edge sync metadata in global layout
       const updatedEdges = currentLayout.manualEdges.map((edge) => {
         if (edge.id !== input.edgeId) return edge
         return {
@@ -383,37 +464,37 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       })
       await persistGlobalLayout({ ...currentLayout, manualEdges: updatedEdges })
       scheduleDebouncedRefresh(700)
-      return outcome
+      return toPlainJson(outcome)
     }),
     orca.panels.handle('swarm.triggerNativeUi', async (input) => {
-      return await triggerNativeOrcaUi(input)
+      return toPlainJson(await triggerNativeOrcaUi(input))
     }),
     orca.panels.handle('swarm.listAgentsAndModels', async (input) => {
-      return await listAgentsAndModels(input)
+      return toPlainJson(await listAgentsAndModels(input))
     }),
     orca.panels.handle('swarm.createBotOffer', async (input) => {
       const res = await createBotViaOfficialCli(input)
       if (res.ok) scheduleDebouncedRefresh(1200)
-      return res
+      return toPlainJson(res)
     }),
     orca.panels.handle('swarm.updateBotConfig', async (input) => {
       const res = await updateBotModelConfig(input)
       if (res.ok) scheduleDebouncedRefresh(800)
-      return res
+      return toPlainJson(res)
     }),
     orca.panels.handle('swarm.readBotFiles', async (input) => {
-      return await readBotSoulAndMemory(input)
+      return toPlainJson(await readBotSoulAndMemory(input))
     }),
     orca.panels.handle('swarm.saveBotFile', async (input) => {
       const res = await saveBotSoulOrMemory(input)
       if (res.ok) scheduleDebouncedRefresh(600)
-      return res
+      return toPlainJson(res)
     }),
     orca.panels.handle('swarm.listBotTools', async (input) => {
-      return await listBotMcpTools(input)
+      return toPlainJson(await listBotMcpTools(input))
     }),
     orca.panels.handle('swarm.mutateBotTool', async (input) => {
-      return await mutateBotMcpTool(input)
+      return toPlainJson(await mutateBotMcpTool(input))
     })
   )
 

@@ -107,7 +107,10 @@ sbSearch.addEventListener('input', () => {
 
 document.getElementById('btnOpenCanvas').addEventListener('click', async () => {
   if (!hasOrca) return
-  const res = await window.orca.plugin.request('swarm.openCanvas')
+  const res = await window.orca.plugin.request('swarm.openCanvas', {
+    fromRightSidebar: true,
+    fullscreen: true
+  })
   if (res && !res.ok) sbFooter.textContent = res.message
 })
 
@@ -115,7 +118,7 @@ document.getElementById('btnNewBot').addEventListener('click', async () => {
   if (!hasOrca) return
   const res = await window.orca.plugin.request('swarm.triggerNativeUi', { action: 'create-bot' })
   if (!res?.usedNative) {
-    await window.orca.plugin.request('swarm.openCanvas')
+    await window.orca.plugin.request('swarm.openCanvas', { fromRightSidebar: true, fullscreen: true })
   }
 })
 

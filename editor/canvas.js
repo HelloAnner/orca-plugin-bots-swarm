@@ -2327,6 +2327,19 @@ el.btnMoreMenu.addEventListener('click', (e) => {
 document.getElementById('btnNewBot').addEventListener('click', () => void handleNewBotTrigger())
 document.getElementById('btnEmptyCreate').addEventListener('click', () => void handleNewBotTrigger())
 
+document.getElementById('btnToggleLeftRail')?.addEventListener('click', async () => {
+  if (!hasOrca) return showToast('在 Orca 中点击可一键切换左侧边栏全屏')
+  const res = await requestWorker('swarm.toggleSidebars', { mode: 'toggle-left' }).catch((e) => ({ message: String(e) }))
+  showToast(res.message)
+})
+
+document.getElementById('btnToggleRightRail')?.addEventListener('click', async () => {
+  setMoreMenu(false)
+  if (!hasOrca) return showToast('在 Orca 中点击可一键切换右侧边栏')
+  const res = await requestWorker('swarm.toggleSidebars', { mode: 'toggle-right' }).catch((e) => ({ message: String(e) }))
+  showToast(res.message)
+})
+
 document.getElementById('btnAddGroup').addEventListener('click', () => {
   setMoreMenu(false)
   const title = window.prompt('输入新分组框名称', '核心协作组')

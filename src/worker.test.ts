@@ -30,20 +30,32 @@ describe('Bots Swarm plugin worker', () => {
             ],
             truncated: false
           },
+          'workspace.open': { opened: true },
           'editor.open': { opened: true },
+          'commands.run': { ran: true },
           'statusBar.update': { ok: true }
         }
       })
 
       const worker = await mountWorker(workerMod, { host })
 
-      // 1. Open full canvas command writes .bots-swarm/.gitignore & .botswarm and calls editor.open
+      // 1. Open full canvas command writes .bots-swarm/.gitignore & .botswarm, opens editor, and collapses left sidebar for fullscreen
       const openMsg = await worker.command('bots-swarm.openCanvas')
       assert.ok(String(openMsg).includes('demo-repo'))
       const gitignore = await fsp.readFile(path.join(tmpWs, '.bots-swarm', '.gitignore'), 'utf8')
       assert.equal(gitignore.trim(), '*')
       const openCalls = worker.host.callsOf('editor.open')
       assert.equal(openCalls.length, 1)
+      const cmdCalls = worker.host.callsOf('commands.run')
+      assert.equal(cmdCalls.length, 1)
+
+      // 1b. Toggle sidebars RPC restores left sidebar cleanly
+      const restoreRes = (await worker.request('swarm.toggleSidebars', { mode: 'restore' })) as {
+        ok: boolean
+        leftCollapsed: boolean
+      }
+      assert.equal(restoreRes.ok, true)
+      assert.equal(restoreRes.leftCollapsed, false)
 
       // 2. Save global layout persists to storage:own and posts swarm.layoutUpdated
       const saveRes = (await worker.request('swarm.saveLayout', {
