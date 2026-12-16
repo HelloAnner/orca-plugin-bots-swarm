@@ -7,6 +7,7 @@ const sbFooter = document.getElementById('sbFooter')
 
 let snapshot = null
 let query = ''
+const avatarCache = {}
 
 function esc(s) {
   return String(s ?? '')
@@ -17,11 +18,31 @@ function esc(s) {
 }
 
 function avatarHtml(bot) {
-  if (bot.avatarDataUri && bot.avatarDataUri.startsWith('data:image/')) {
-    return `<span class="sb-avatar"><img src="${esc(bot.avatarDataUri)}" alt="${esc(bot.name)}" /></span>`
+  const src =
+    (bot.avatarDataUri && bot.avatarDataUri.startsWith('data:image/') ? bot.avatarDataUri : null) ||
+    (bot.avatarKey && avatarCache[bot.avatarKey]) ||
+    (bot.avatar && avatarCache[bot.avatar]) ||
+    null
+  if (src) {
+    return `<span class="sb-avatar"><img src="${esc(src)}" alt="${esc(bot.name)}" /></span>`
   }
   const ch = Array.from((bot.name || 'B').trim())[0] || 'B'
   return `<span class="sb-avatar">${esc(ch.toUpperCase())}</span>`
+}
+
+async function fetchMissingAvatars(bots) {
+  if (!hasOrca || !bots || bots.length === 0) return
+  const missing = Array.from(
+    new Set(bots.map((b) => b.avatarKey || b.avatar).filter((k) => k && !avatarCache[k]))
+  )
+  if (missing.length === 0) return
+  try {
+    const res = await window.orca.plugin.request('swarm.getAvatars', { keys: missing })
+    if (res?.avatars && Object.keys(res.avatars).length > 0) {
+      Object.assign(avatarCache, res.avatars)
+      render()
+    }
+  } catch { /* ignore */ }
 }
 
 function render() {
@@ -137,10 +158,13 @@ async function init() {
   window.orca.plugin.on('swarm.snapshot', (snap) => {
     snapshot = snap
     render()
+    void fetchMissingAvatars(snap?.bots || [])
   })
   const boot = await window.orca.plugin.request('swarm.getBootstrap', { forceRefresh: false })
+  if (boot.avatars) Object.assign(avatarCache, boot.avatars)
   snapshot = boot.snapshot
   render()
+  void fetchMissingAvatars(boot.snapshot?.bots || [])
 }
 
 void init()

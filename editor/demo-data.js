@@ -13,6 +13,7 @@ export function buildDemoBundle() {
     agent: opts.agent || 'antigravity',
     paused: Boolean(opts.paused),
     avatar,
+    avatarKey: avatar,
     avatarDataUri: null,
     specialty,
     soulPreview: `# ${name}\n\n${specialty}`,
@@ -347,23 +348,8 @@ export function buildDemoBundle() {
   const layout = {
     version: 1,
     updatedAt: now,
-    positions: {
-      // Left cluster (1001)
-      'bot:local:bt': { x: 110, y: 270 },
-      // Center cluster (1002 — 8 bots neatly breathing!)
-      'bot:1002:wufan-dev': { x: 360, y: 120 },
-      'bot:1002:wufan-rev': { x: 360, y: 375 },
-      'bot:1002:multi-agent': { x: 640, y: 120 },
-      'bot:1002:moot': { x: 640, y: 375 },
-      'bot:1002:chat-1002': { x: 220, y: 540 },
-      'bot:1002:next-pos': { x: 400, y: 575 },
-      'bot:1002:insight': { x: 560, y: 575 },
-      'bot:1002:fy': { x: 720, y: 575 },
-      // Right cluster (1003)
-      'bot:1003:blog': { x: 930, y: 160 },
-      'bot:1003:motion': { x: 930, y: 345 },
-      'bot:1003:social': { x: 930, y: 515 }
-    },
+    // Leave positions empty so demo automatically uses the strict grid + auto-zone engine!
+    positions: {},
     manualEdges: [
       {
         id: 'manual:demo-1',
@@ -372,7 +358,7 @@ export function buildDemoBundle() {
         relation: 'review',
         label: '独立代码复审',
         description: '当「新悟帆开发」完成代码实现并通过单测后，自动调用「新悟帆 reviewer」做独立双盲复审并返回 P0/P1/P2 结论。',
-        style: 'bezier',
+        style: 'orthogonal',
         animated: false,
         createdAt: now - 3600 * 1000,
         synced: true,
@@ -387,7 +373,7 @@ export function buildDemoBundle() {
         relation: 'dispatch',
         label: '目标拆解派发',
         description: '当主人明确里程碑优先级后，由 breakthrough 派发研发任务至「新悟帆开发」落地实现。',
-        style: 'bezier',
+        style: 'orthogonal',
         animated: false,
         createdAt: now - 7200 * 1000,
         synced: true,
@@ -402,7 +388,7 @@ export function buildDemoBundle() {
         relation: 'handoff',
         label: '调研沉淀 → 博客',
         description: '当「多智能体设计」完成深度调研并归档后，交接给「blog」提炼为对外技术博客。',
-        style: 'bezier',
+        style: 'orthogonal',
         animated: false,
         createdAt: now - 5400 * 1000,
         synced: true,
@@ -417,7 +403,7 @@ export function buildDemoBundle() {
         relation: 'handoff',
         label: '长文转视频选题',
         description: '精选博客文章后，同步给「motion」制作短视频脚本与剪辑成片。',
-        style: 'bezier',
+        style: 'orthogonal',
         animated: false,
         createdAt: now - 4200 * 1000,
         synced: true,

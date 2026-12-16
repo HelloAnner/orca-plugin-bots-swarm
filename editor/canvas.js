@@ -2,14 +2,15 @@ import { renderBotAvatarHtml } from './avatars.js'
 import { buildDemoBundle } from './demo-data.js'
 import {
   BOT_AVATAR_SIZE,
-  BOT_NODE_H,
-  BOT_NODE_W,
   RELATION_STYLES,
   buildBranchPath,
   buildEdgeGeometry,
   computeAutoLayout,
   computeSatelliteLayout,
-  getAvatarRect
+  computeZonesAroundPositions,
+  getAvatarRect,
+  getNodeMetrics,
+  hasAnyNodeOverlap
 } from './layout.js'
 import { createDefaultScene, normalizeScene, startDocumentSession } from './sync.js'
 
@@ -31,14 +32,15 @@ const state = {
   demoMode: false,
   demoChats: {},
   themeMode: 'orca',
+  viewStyle: 'card', // 'card' (Enterprise default) | 'avatar' (Compact token)
+  avatarCache: {},
+  showAutoZones: true,
+  bootLoaded: false,
+  spacePanning: false,
 
   tx: 40,
   ty: 40,
   scale: 1,
-
-  search: '',
-  hostFilter: 'all',
-  statusFilter: 'all',
 
   selected: null, // { kind: 'bot'|'worker'|'subagent'|'edge', id: string }
   drawerTab: 'chat', // 'chat' | 'items' | 'config'
@@ -88,15 +90,16 @@ const el = {
   nodesLayer: document.getElementById('nodesLayer'),
   edgeLabelsLayer: document.getElementById('edgeLabelsLayer'),
   metricPills: document.getElementById('metricPills'),
-  hostFilterGroup: document.getElementById('hostFilterGroup'),
-  statusFilterGroup: document.getElementById('statusFilterGroup'),
-  searchInput: document.getElementById('searchInput'),
+  btnToggleStyle: document.getElementById('btnToggleStyle'),
+  styleToggleIcon: document.getElementById('styleToggleIcon'),
+  styleToggleLabel: document.getElementById('styleToggleLabel'),
   drawer: document.getElementById('drawer'),
-  minimap: document.getElementById('minimap'),
-  minimapCanvas: document.getElementById('minimapCanvas'),
-  zoomLabel: document.getElementById('zoomLabel'),
   toast: document.getElementById('toast'),
   emptyState: document.getElementById('emptyState'),
+  emptyStateTitle: document.getElementById('emptyStateTitle'),
+  emptyStateDesc: document.getElementById('emptyStateDesc'),
+  emptyStateActions: document.getElementById('emptyStateActions'),
+  zonesValueLabel: document.getElementById('zonesValueLabel'),
   needsModalBackdrop: document.getElementById('needsModalBackdrop'),
   needsModal: document.getElementById('needsModal'),
   createBotModalBackdrop: document.getElementById('createBotModalBackdrop'),
@@ -220,13 +223,31 @@ function screenToWorld(clientX, clientY) {
   }
 }
 
-function updateTransform() {
-  el.world.style.transform = `translate(${Math.round(state.tx)}px, ${Math.round(state.ty)}px) scale(${state.scale})`
+let transformRaf = 0
+function applyTransformNow() {
+  transformRaf = 0
+  el.world.style.transform = `translate3d(${state.tx.toFixed(1)}px, ${state.ty.toFixed(1)}px, 0) scale(${state.scale})`
   const dotSize = Math.max(10, Math.round(20 * state.scale))
   el.viewport.style.backgroundSize = `${dotSize}px ${dotSize}px`
   el.viewport.style.backgroundPosition = `${Math.round(state.tx)}px ${Math.round(state.ty)}px`
-  el.zoomLabel.textContent = `${Math.round(state.scale * 100)}%`
-  renderMinimap()
+}
+
+function updateTransform() {
+  if (!transformRaf) {
+    transformRaf = window.requestAnimationFrame(applyTransformNow)
+  }
+}
+
+function zoomAroundPoint(clientX, clientY, factor) {
+  const rect = el.viewport.getBoundingClientRect()
+  const mx = clientX - rect.left
+  const my = clientY - rect.top
+  const nextScale = Math.min(2.2, Math.max(0.28, state.scale * factor))
+  const ratio = nextScale / state.scale
+  state.tx = mx - (mx - state.tx) * ratio
+  state.ty = my - (my - state.ty) * ratio
+  state.scale = nextScale
+  updateTransform()
 }
 
 function persistLayoutDebounced() {
@@ -245,11 +266,46 @@ function persistLayoutDebounced() {
 }
 
 function ensureBotPositions(bots) {
+  if (!bots || bots.length === 0) return
   const missing = bots.filter((b) => !state.layout.positions[b.key])
+  const hasOverlap = hasAnyNodeOverlap(bots, state.layout.positions, state.viewStyle)
+  if (missing.length === 0 && !hasOverlap) return
+  const expandedHistorySet = new Set(state.layout.expandedHistoryBots || [])
+  const { positions } = computeAutoLayout(
+    bots,
+    state.layout.nodeDomains,
+    expandedHistorySet,
+    state.settings.showSettledWorkers,
+    state.viewStyle
+  )
+  if (hasOverlap) {
+    state.layout.positions = positions
+  } else {
+    for (const b of missing) {
+      if (positions[b.key]) state.layout.positions[b.key] = positions[b.key]
+    }
+  }
+}
+
+async function fetchMissingAvatars(bots) {
+  if (!hasOrca || !bots || bots.length === 0) return
+  const missing = Array.from(
+    new Set(
+      bots
+        .map((b) => b.avatarKey || b.avatar)
+        .filter((k) => k && !state.avatarCache[k])
+    )
+  )
   if (missing.length === 0) return
-  const auto = computeAutoLayout(bots, state.layout.nodeDomains)
-  for (const b of missing) {
-    if (auto[b.key]) state.layout.positions[b.key] = auto[b.key]
+  try {
+    const res = await requestWorker('swarm.getAvatars', { keys: missing })
+    if (res?.avatars && Object.keys(res.avatars).length > 0) {
+      Object.assign(state.avatarCache, res.avatars)
+      renderCanvas()
+      if (state.selected?.kind === 'bot') renderDrawer()
+    }
+  } catch {
+    // Non-fatal fallback
   }
 }
 
@@ -308,7 +364,7 @@ function buildMergedEdges() {
       relation: me.relation || 'handoff',
       label: me.label || me.description?.slice(0, 22) || relStyle.label,
       description: me.description || me.label || '',
-      style: me.style || 'bezier',
+      style: me.style === 'bezier' ? 'bezier' : 'orthogonal',
       color: liveActive ? relStyle.activeColor : me.color || relStyle.idleColor,
       synced: Boolean(me.synced),
       syncedAt: me.syncedAt || null,
@@ -334,7 +390,7 @@ function buildMergedEdges() {
       relation: le.relation || 'sync',
       label: le.label,
       description: le.messages?.[0]?.bodyPreview || le.label,
-      style: 'bezier',
+      style: 'orthogonal',
       color: le.active ? relStyle.activeColor : relStyle.idleColor,
       synced: false,
       syncedAt: null,
@@ -350,42 +406,28 @@ function buildMergedEdges() {
   return merged
 }
 
-function getSearchHighlightSet(bots, mergedEdges) {
-  const q = state.search.trim().toLowerCase()
-  const host = state.hostFilter
-  const status = state.statusFilter
-  if (!q && host === 'all' && status === 'all') return null
-
-  const matched = new Set()
-  for (const b of bots) {
-    const matchHost = host === 'all' || b.host === host || b.environment === host
-    const matchStatus =
-      status === 'all' ||
-      (status === 'working' && (b.statusKind === 'working' || b.activeWorkerCount > 0)) ||
-      (status === 'needs-you' && b.statusKind === 'needs-you') ||
-      (status === 'idle' && (b.statusKind === 'idle' || b.statusKind === 'waiting' || b.statusKind === 'paused'))
-    const hay = [
-      b.name,
-      b.host,
-      state.layout.nodeDomains[b.key] || '',
-      b.specialty || '',
-      ...(b.workers || []).map((w) => `${w.title} ${w.branch || ''}`)
-    ]
-      .join(' ')
-      .toLowerCase()
-    const matchQ = !q || hay.includes(q)
-    if (matchHost && matchStatus && matchQ) matched.add(b.key)
+function setViewStyle(nextStyle, options = {}) {
+  const normalized = nextStyle === 'avatar' ? 'avatar' : 'card'
+  state.viewStyle = normalized
+  state.layout.viewStyle = normalized
+  const bots = state.snapshot?.bots || []
+  if (bots.length > 0 && !options.skipRelayout) {
+    const expandedHistorySet = new Set(state.layout.expandedHistoryBots || [])
+    const { positions } = computeAutoLayout(
+      bots,
+      state.layout.nodeDomains,
+      expandedHistorySet,
+      state.settings.showSettledWorkers,
+      normalized
+    )
+    state.layout.positions = positions
   }
-
-  if (q && matched.size > 0) {
-    const withHops = new Set(matched)
-    for (const e of mergedEdges) {
-      if (matched.has(e.source)) withHops.add(e.target)
-      if (matched.has(e.target)) withHops.add(e.source)
-    }
-    return withHops
+  if (!options.silent) {
+    persistLayoutDebounced()
+    showToast(normalized === 'card' ? '已切换为企业卡片风格' : '已切换为极简头像风格')
   }
-  return matched
+  renderCanvas()
+  if (!options.skipFit) fitToView()
 }
 
 // ===== Rendering =====
@@ -394,7 +436,7 @@ function renderToolbar() {
   const m = snap?.metrics || { totalBots: 0, conversingBots: 0, needsYouBots: 0, activeWorkers: 0 }
 
   el.metricPills.innerHTML = [
-    `<span class="orca-stat-chip">${m.totalBots} Bots</span>`,
+    `<span class="orca-stat-chip">${m.totalBots}</span>`,
     m.conversingBots > 0 || m.activeWorkers > 0
       ? `<span class="orca-stat-chip is-live"><span class="orca-dot"></span>${m.conversingBots + m.activeWorkers} 活跃</span>`
       : '',
@@ -408,19 +450,17 @@ function renderToolbar() {
     if (target) openNeedsYouModal(target.key)
   })
 
-  const hosts = Array.from(new Set((snap?.bots || []).map((b) => b.host).filter(Boolean)))
-  el.hostFilterGroup.innerHTML = ['all', ...hosts]
-    .map(
-      (h) =>
-        `<button class="orca-seg-btn ${state.hostFilter === h ? 'active' : ''}" data-host="${esc(h)}">${h === 'all' ? '全部' : esc(h)}</button>`
-    )
-    .join('')
-  el.hostFilterGroup.querySelectorAll('button').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.hostFilter = btn.dataset.host || 'all'
-      renderCanvas()
-    })
-  })
+  if (el.styleToggleIcon && el.styleToggleLabel) {
+    if (state.viewStyle === 'card') {
+      el.styleToggleIcon.textContent = '◯'
+      el.styleToggleLabel.textContent = '头像'
+      el.btnToggleStyle.title = '当前：企业卡片风格 · 点击切换为极简头像风格'
+    } else {
+      el.styleToggleIcon.textContent = '⊞'
+      el.styleToggleLabel.textContent = '卡片'
+      el.btnToggleStyle.title = '当前：极简头像风格 · 点击切换为企业卡片风格'
+    }
+  }
 
   if (el.demoMenuLabel) {
     el.demoMenuLabel.textContent = state.demoMode ? '退出 Demo 预览' : '开启 Demo 预览'
@@ -431,11 +471,27 @@ function renderCanvas() {
   renderToolbar()
   const snap = state.snapshot
   const bots = snap?.bots || []
-  el.emptyState.classList.toggle('is-visible', bots.length === 0)
+  const isCardMode = state.viewStyle === 'card'
+  el.viewport.classList.toggle('is-card-mode', isCardMode)
+
+  if (!state.bootLoaded && bots.length === 0) {
+    el.emptyState.classList.add('is-visible')
+    if (el.emptyStateTitle) el.emptyStateTitle.textContent = '正在连接 Orca 运行时…'
+    if (el.emptyStateDesc) el.emptyStateDesc.textContent = '正在同步本机与已配对主机的全部 Bot、子 Worker 与协作关系。'
+    if (el.emptyStateActions) el.emptyStateActions.style.display = 'none'
+  } else if (bots.length === 0) {
+    el.emptyState.classList.add('is-visible')
+    if (el.emptyStateTitle) el.emptyStateTitle.textContent = '尚未发现运行中的 Orca Bot'
+    if (el.emptyStateDesc) el.emptyStateDesc.textContent = '点击右上角「＋ 新建」创建新的 Bot，或开启 Demo 预览体验全景拓扑。'
+    if (el.emptyStateActions) el.emptyStateActions.style.display = 'flex'
+  } else {
+    el.emptyState.classList.remove('is-visible')
+  }
+
+  if (el.zonesValueLabel) el.zonesValueLabel.textContent = state.showAutoZones ? '开启' : '隐藏'
 
   ensureBotPositions(bots)
   const mergedEdges = buildMergedEdges()
-  const highlightSet = getSearchHighlightSet(bots, mergedEdges)
 
   const linkedActiveBots = new Set()
   for (const e of mergedEdges) {
@@ -446,15 +502,39 @@ function renderCanvas() {
   }
 
   const expandedHistorySet = new Set(state.layout.expandedHistoryBots || [])
-  const { workerPositions, subagentPositions, branchLinks } = computeSatelliteLayout(
+  const { workerPositions, subagentPositions, branchLinks, obstacles } = computeSatelliteLayout(
     bots,
     state.layout.positions,
     expandedHistorySet,
-    state.settings.showSettledWorkers
+    state.settings.showSettledWorkers,
+    state.viewStyle
   )
 
-  // 1. Quiet Group Frames
-  el.groupsLayer.innerHTML = (state.layout.groups || [])
+  // 1. Auto Host/Domain Zone Containers + Custom User Group Frames
+  const autoZones = state.showAutoZones
+    ? computeZonesAroundPositions(
+        bots,
+        state.layout.positions,
+        state.layout.nodeDomains,
+        expandedHistorySet,
+        state.settings.showSettledWorkers,
+        state.viewStyle
+      )
+    : []
+
+  const autoZoneHtml = autoZones
+    .map(
+      (z) => `
+      <div class="orca-auto-zone" style="left:${z.x}px;top:${z.y}px;width:${z.width}px;height:${z.height}px">
+        <div class="orca-zone-badge">
+          <span>${esc(z.title)}</span>
+          <span class="orca-zone-count">${z.count}</span>
+        </div>
+      </div>`
+    )
+    .join('')
+
+  const customGroupHtml = (state.layout.groups || [])
     .map(
       (g) => `
       <div class="orca-group-frame" data-group-id="${esc(g.id)}"
@@ -468,9 +548,11 @@ function renderCanvas() {
     )
     .join('')
 
-  // 2. SVG Edges
+  el.groupsLayer.innerHTML = `${autoZoneHtml}${customGroupHtml}`
+
+  // 2. SVG Edges (Obstacle-aware Corridor Orthogonal Router)
   const svgParts = []
-  const markerColors = new Set(['#bdbdbd', '#c8c8c8', '#171717', '#0284c7', '#10b981', '#d97706'])
+  const markerColors = new Set(['#a3a3a3', '#b5b5b5', '#171717', '#2563eb', '#0284c7', '#10b981', '#d97706'])
   for (const e of mergedEdges) markerColors.add(e.color)
 
   svgParts.push('<defs>')
@@ -488,6 +570,7 @@ function renderCanvas() {
 
   const labelHtmlParts = []
   const pairCounts = new Map()
+  const placedPills = []
 
   for (const edge of mergedEdges) {
     const sp = state.layout.positions[edge.source]
@@ -506,19 +589,29 @@ function renderCanvas() {
         )
     )
 
-    const geom = buildEdgeGeometry(sp, tp, edge.style, pIdx, srcHasVisibleWorkers)
+    const geom = buildEdgeGeometry(
+      edge.source,
+      edge.target,
+      sp,
+      tp,
+      edge.style,
+      pIdx,
+      obstacles,
+      placedPills,
+      srcHasVisibleWorkers,
+      state.viewStyle
+    )
     const isSelected = state.selected?.kind === 'edge' && state.selected.id === edge.id
-    const isDimmed = Boolean(highlightSet && !highlightSet.has(edge.source) && !highlightSet.has(edge.target))
     const markerId = `arrow-${edge.color.replace('#', '')}`
 
     svgParts.push(
       `<path class="orca-edge-hit" data-edge-id="${esc(edge.id)}" d="${geom.d}" fill="none" stroke="transparent" stroke-width="14" />`
     )
     svgParts.push(
-      `<path class="orca-edge-path ${edge.animated ? 'is-animated' : ''} ${isSelected ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}" d="${geom.d}" stroke="${edge.color}" stroke-dasharray="${RELATION_STYLES[edge.relation]?.dash || '4 4'}" marker-end="url(#${markerId})" />`
+      `<path class="orca-edge-path ${edge.animated ? 'is-animated' : ''} ${isSelected ? 'is-selected' : ''}" d="${geom.d}" stroke="${edge.color}" stroke-dasharray="${RELATION_STYLES[edge.relation]?.dash || '4 4'}" marker-end="url(#${markerId})" />`
     )
 
-    if (edge.animated && !isDimmed) {
+    if (edge.animated) {
       svgParts.push(
         `<circle r="3.4" fill="${edge.color}" opacity="0.95"><animateMotion dur="2s" repeatCount="indefinite" path="${geom.d}" /></circle>`
       )
@@ -539,7 +632,7 @@ function renderCanvas() {
               : ''
 
     labelHtmlParts.push(`
-      <div class="orca-edge-pill ${isSelected ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+      <div class="orca-edge-pill ${isSelected ? 'is-selected' : ''}"
         data-edge-id="${esc(edge.id)}"
         style="left:${Math.round(geom.midX)}px;top:${Math.round(geom.midY)}px">
         <span class="orca-edge-pill-text">${esc(edge.label)}</span>
@@ -559,13 +652,12 @@ function renderCanvas() {
   el.edgesSvg.innerHTML = svgParts.join('')
   el.edgeLabelsLayer.innerHTML = labelHtmlParts.join('')
 
-  // 3. Render Minimal Orca Avatar Tokens + Satellite Micro-Chips
+  // 3. Render Bot Nodes (Enterprise Card OR Minimal Avatar Token) + Tree-Trunk Satellites
   const nodeParts = []
 
   for (const bot of bots) {
     const pos = state.layout.positions[bot.key] || { x: 100, y: 120 }
     const isSelected = state.selected?.kind === 'bot' && state.selected.id === bot.key
-    const isDimmed = Boolean(highlightSet && !highlightSet.has(bot.key))
     const isConnectTarget = state.wire?.hoverTargetKey === bot.key
     const isLinked = linkedActiveBots.has(bot.key)
 
@@ -580,50 +672,95 @@ function renderCanvas() {
               ? 'glow-linked'
               : ''
 
-    const cornerStatusHtml =
-      bot.statusKind === 'needs-you'
-        ? `<button type="button" class="orca-token-needs-btn" data-open-needs="${esc(bot.key)}" title="等待确认：点击直接查看问题并提交">${bot.needsYouCount || '!'}</button>`
-        : bot.statusKind === 'working'
-          ? '<span class="orca-token-live-dot" title="运行/对话中"></span>'
-          : bot.statusKind === 'failed'
-            ? '<span class="orca-token-fail-dot" title="异常">!</span>'
-            : bot.statusKind === 'waiting'
-              ? '<span class="orca-token-wait-dot" title="等待外部"></span>'
-              : ''
-
     const totalWorkers = bot.activeWorkerCount + bot.settledWorkerCount
-    const workerCornerHtml =
-      totalWorkers > 0
-        ? `<button type="button" class="orca-token-worker-btn" data-toggle-history="${esc(bot.key)}" title="切换展开/折叠 Worker (${bot.activeWorkerCount} 活跃 / ${bot.settledWorkerCount} 历史)">${bot.activeWorkerCount > 0 ? `${bot.activeWorkerCount}W` : `+${bot.settledWorkerCount}`}</button>`
-        : ''
-
     const subText = state.layout.nodeDomains[bot.key] || bot.host
 
-    nodeParts.push(`
-      <div class="orca-bot-token ${glowClass} ${bot.paused ? 'is-paused' : ''} ${isSelected ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''} ${isConnectTarget ? 'is-connect-target' : ''}"
-        data-bot-key="${esc(bot.key)}"
-        style="left:${pos.x}px;top:${pos.y}px">
-        <div class="orca-token-tip">
-          <div style="font-weight:600;color:var(--fg)">${esc(bot.name)} <span class="orca-host-tag">${esc(bot.host)}</span></div>
-          <div style="margin-top:2px;color:var(--muted-fg)">${esc(bot.specialty || bot.statusLabel)}</div>
-        </div>
-        <div class="orca-token-tile">
+    if (isCardMode) {
+      const cardStatusHtml =
+        bot.statusKind === 'needs-you'
+          ? `<button type="button" class="orca-card-badge needs" data-open-needs="${esc(bot.key)}" title="点击立即查看待确认问题并回复">待确认 ${bot.needsYouCount || 1}</button>`
+          : bot.statusKind === 'working'
+            ? '<span class="orca-card-badge live"><span class="orca-dot"></span>运行中</span>'
+            : bot.statusKind === 'failed'
+              ? '<span class="orca-card-badge fail">异常</span>'
+              : bot.statusKind === 'waiting'
+                ? '<span class="orca-card-badge wait">等待中</span>'
+                : bot.paused
+                  ? '<span class="orca-card-badge wait">已暂停</span>'
+                  : ''
+
+      const cardWorkerHtml =
+        totalWorkers > 0
+          ? `<button type="button" class="orca-card-worker-btn ${bot.activeWorkerCount > 0 ? 'is-active' : ''}" data-toggle-history="${esc(bot.key)}" title="展开/收起子 Worker (${bot.activeWorkerCount} 活跃 / ${bot.settledWorkerCount} 历史)">${bot.activeWorkerCount > 0 ? `${bot.activeWorkerCount}W` : `+${bot.settledWorkerCount}`}</button>`
+          : `<span class="orca-card-agent">${esc(bot.agent || 'agent')}</span>`
+
+      const descText = bot.specialty || bot.latestSnippet || '空闲待命'
+
+      nodeParts.push(`
+        <div class="orca-bot-card ${glowClass} ${bot.paused ? 'is-paused' : ''} ${isSelected ? 'is-selected' : ''} ${isConnectTarget ? 'is-connect-target' : ''}"
+          data-bot-key="${esc(bot.key)}"
+          style="left:${pos.x}px;top:${pos.y}px">
           <div class="orca-port orca-port-top" data-port-bot="${esc(bot.key)}" title="拖出连线建联"></div>
           <div class="orca-port orca-port-right" data-port-bot="${esc(bot.key)}" title="拖出连线建联"></div>
           <div class="orca-port orca-port-bottom" data-port-bot="${esc(bot.key)}" title="拖出连线建联"></div>
           <div class="orca-port orca-port-left" data-port-bot="${esc(bot.key)}" title="拖出连线建联"></div>
-          ${renderBotAvatarHtml(bot, BOT_AVATAR_SIZE)}
-          ${cornerStatusHtml}
-          ${workerCornerHtml}
+          <div class="orca-card-head">
+            <div class="orca-card-avatar-wrap">${renderBotAvatarHtml(bot, 28, state.avatarCache)}</div>
+            <div class="orca-card-title-col">
+              <div class="orca-card-name" title="${esc(bot.name)}">${esc(bot.name)}</div>
+              <div class="orca-card-desc" title="${esc(descText)}">${esc(descText)}</div>
+            </div>
+            ${cardStatusHtml}
+          </div>
+          <div class="orca-card-foot">
+            <span class="orca-card-host">${esc(subText)}</span>
+            <span class="orca-card-foot-right">${cardWorkerHtml}</span>
+          </div>
         </div>
-        <div class="orca-token-label-wrap">
-          <div class="orca-token-name">${esc(bot.name)}</div>
-          <div class="orca-token-sub">${esc(subText)}${bot.statusKind === 'working' ? ' · 运行中' : bot.statusKind === 'needs-you' ? ' · 待确认' : ''}</div>
-        </div>
-      </div>
-    `)
+      `)
+    } else {
+      const cornerStatusHtml =
+        bot.statusKind === 'needs-you'
+          ? `<button type="button" class="orca-token-needs-btn" data-open-needs="${esc(bot.key)}" title="等待确认：点击直接查看问题并提交">${bot.needsYouCount || '!'}</button>`
+          : bot.statusKind === 'working'
+            ? '<span class="orca-token-live-dot" title="运行/对话中"></span>'
+            : bot.statusKind === 'failed'
+              ? '<span class="orca-token-fail-dot" title="异常">!</span>'
+              : bot.statusKind === 'waiting'
+                ? '<span class="orca-token-wait-dot" title="等待外部"></span>'
+                : ''
 
-    // Ultra-compact Tier-2 Worker Satellite Chips
+      const workerCornerHtml =
+        totalWorkers > 0
+          ? `<button type="button" class="orca-token-worker-btn" data-toggle-history="${esc(bot.key)}" title="切换展开/折叠 Worker (${bot.activeWorkerCount} 活跃 / ${bot.settledWorkerCount} 历史)">${bot.activeWorkerCount > 0 ? `${bot.activeWorkerCount}W` : `+${bot.settledWorkerCount}`}</button>`
+          : ''
+
+      nodeParts.push(`
+        <div class="orca-bot-token ${glowClass} ${bot.paused ? 'is-paused' : ''} ${isSelected ? 'is-selected' : ''} ${isConnectTarget ? 'is-connect-target' : ''}"
+          data-bot-key="${esc(bot.key)}"
+          style="left:${pos.x}px;top:${pos.y}px">
+          <div class="orca-token-tip">
+            <div style="font-weight:600;color:var(--fg)">${esc(bot.name)} <span class="orca-host-tag">${esc(bot.host)}</span></div>
+            <div style="margin-top:2px;color:var(--muted-fg)">${esc(bot.specialty || bot.statusLabel)}</div>
+          </div>
+          <div class="orca-token-tile">
+            <div class="orca-port orca-port-top" data-port-bot="${esc(bot.key)}" title="拖出连线建联"></div>
+            <div class="orca-port orca-port-right" data-port-bot="${esc(bot.key)}" title="拖出连线建联"></div>
+            <div class="orca-port orca-port-bottom" data-port-bot="${esc(bot.key)}" title="拖出连线建联"></div>
+            <div class="orca-port orca-port-left" data-port-bot="${esc(bot.key)}" title="拖出连线建联"></div>
+            ${renderBotAvatarHtml(bot, BOT_AVATAR_SIZE, state.avatarCache)}
+            ${cornerStatusHtml}
+            ${workerCornerHtml}
+          </div>
+          <div class="orca-token-label-wrap">
+            <div class="orca-token-name">${esc(bot.name)}</div>
+            <div class="orca-token-sub">${esc(subText)}${bot.statusKind === 'working' ? ' · 运行中' : bot.statusKind === 'needs-you' ? ' · 待确认' : ''}</div>
+          </div>
+        </div>
+      `)
+    }
+
+    // Left-Aligned Tree-Trunk Worker Chips
     for (const w of bot.workers || []) {
       const wp = workerPositions[w.id]
       if (!wp) continue
@@ -637,7 +774,7 @@ function renderCanvas() {
               ? 'var(--sig-danger)'
               : 'var(--faint-fg)'
       nodeParts.push(`
-        <div class="orca-worker-chip ${w.isActive ? 'is-active' : ''} ${wSel ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+        <div class="orca-worker-chip ${w.isActive ? 'is-active' : ''} ${wSel ? 'is-selected' : ''}"
           data-worker-id="${esc(w.id)}"
           style="left:${wp.x}px;top:${wp.y}px"
           title="Worker (${esc(w.agent)}): ${esc(w.title)}">
@@ -651,7 +788,7 @@ function renderCanvas() {
         if (!spSub) continue
         const sSel = state.selected?.kind === 'subagent' && state.selected.id === sub.id
         nodeParts.push(`
-          <div class="orca-subagent-pill ${sub.status === 'working' ? 'is-working' : ''} ${sSel ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+          <div class="orca-subagent-pill ${sub.status === 'working' ? 'is-working' : ''} ${sSel ? 'is-selected' : ''}"
             data-subagent-id="${esc(sub.id)}"
             style="left:${spSub.x}px;top:${spSub.y}px"
             title="Subagent: ${esc(sub.role)}">
@@ -667,7 +804,7 @@ function renderCanvas() {
       if (!spSub) continue
       const sSel = state.selected?.kind === 'subagent' && state.selected.id === sub.id
       nodeParts.push(`
-        <div class="orca-subagent-pill ${sub.status === 'working' ? 'is-working' : ''} ${sSel ? 'is-selected' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+        <div class="orca-subagent-pill ${sub.status === 'working' ? 'is-working' : ''} ${sSel ? 'is-selected' : ''}"
           data-subagent-id="${esc(sub.id)}"
           style="left:${spSub.x}px;top:${spSub.y}px">
           <span class="orca-subagent-dot"></span>
@@ -679,87 +816,37 @@ function renderCanvas() {
 
   el.nodesLayer.innerHTML = nodeParts.join('')
   bindCanvasEvents()
-  updateTransform()
-}
-
-function renderMinimap() {
-  const ctx = el.minimapCanvas.getContext('2d')
-  if (!ctx) return
-  const W = el.minimapCanvas.width
-  const H = el.minimapCanvas.height
-  ctx.clearRect(0, 0, W, H)
-
-  const bots = state.snapshot?.bots || []
-  if (bots.length === 0) return
-
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-  for (const b of bots) {
-    const p = state.layout.positions[b.key]
-    if (!p) continue
-    minX = Math.min(minX, p.x - 60)
-    minY = Math.min(minY, p.y - 60)
-    maxX = Math.max(maxX, p.x + BOT_NODE_W + 60)
-    maxY = Math.max(maxY, p.y + BOT_NODE_H + 80)
-  }
-  if (!Number.isFinite(minX)) return
-
-  const spanX = Math.max(300, maxX - minX)
-  const spanY = Math.max(200, maxY - minY)
-  const scale = Math.min((W - 24) / spanX, (H - 24) / spanY)
-  const ox = (W - spanX * scale) / 2 - minX * scale
-  const oy = (H - spanY * scale) / 2 - minY * scale
-  el.minimap._bounds = { ox, oy, scale }
-
-  for (const b of bots) {
-    const p = state.layout.positions[b.key]
-    if (!p) continue
-    const cx = (p.x + BOT_NODE_W / 2) * scale + ox
-    const cy = (p.y + BOT_AVATAR_SIZE / 2) * scale + oy
-    ctx.beginPath()
-    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2)
-    ctx.fillStyle =
-      b.statusKind === 'needs-you'
-        ? '#f59e0b'
-        : b.statusKind === 'working'
-          ? '#10b981'
-          : '#737373'
-    ctx.fill()
-  }
-
-  const rect = el.viewport.getBoundingClientRect()
-  const vx = (-state.tx / state.scale) * scale + ox
-  const vy = (-state.ty / state.scale) * scale + oy
-  const vw = (rect.width / state.scale) * scale
-  const vh = (rect.height / state.scale) * scale
-  ctx.strokeStyle = '#737373'
-  ctx.lineWidth = 1.5
-  ctx.strokeRect(vx, vy, vw, vh)
+  applyTransformNow()
 }
 
 function fitToView() {
   const bots = state.snapshot?.bots || []
   if (bots.length === 0) return
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const m = getNodeMetrics(state.viewStyle)
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
   for (const b of bots) {
     const p = state.layout.positions[b.key]
     if (!p) continue
-    minX = Math.min(minX, p.x)
-    minY = Math.min(minY, p.y)
-    maxX = Math.max(maxX, p.x + BOT_NODE_W)
-    maxY = Math.max(maxY, p.y + BOT_NODE_H + (b.activeWorkerCount > 0 ? 75 : 0))
+    minX = Math.min(minX, p.x - m.padX)
+    minY = Math.min(minY, p.y - m.padTop)
+    maxX = Math.max(maxX, p.x + m.nodeW + m.padX)
+    maxY = Math.max(maxY, p.y + m.nodeH + (b.activeWorkerCount > 0 ? 84 : 24))
   }
   if (!Number.isFinite(minX)) return
   const rect = el.viewport.getBoundingClientRect()
   const drawerOffset = state.selected ? 438 : 0
-  const availW = Math.max(300, rect.width - drawerOffset - 130)
-  const availH = Math.max(240, rect.height - 140)
+  const availW = Math.max(320, rect.width - drawerOffset - 88)
+  const availH = Math.max(240, rect.height - 118)
   const bw = Math.max(220, maxX - minX)
   const bh = Math.max(180, maxY - minY)
-  const scale = Math.min(1.12, Math.max(0.4, Math.min(availW / bw, availH / bh)))
+  const scale = Math.min(1.08, Math.max(0.36, Math.min(availW / bw, availH / bh)))
   state.scale = scale
   state.tx = Math.round((rect.width - drawerOffset - bw * scale) / 2 - minX * scale)
-  state.ty = Math.round((rect.height - bh * scale) / 2 - minY * scale + 18)
-  updateTransform()
+  state.ty = Math.round((rect.height - bh * scale) / 2 - minY * scale + 16)
+  applyTransformNow()
 }
 
 // ===== Floating Right Complete Orca Chat & Inspector Sheet =====
@@ -931,7 +1018,6 @@ function selectEntity(kind, id, initialTab) {
   stopChatPolling()
   setMoreMenu(false)
   state.selected = kind ? { kind, id } : null
-  el.minimap.classList.toggle('drawer-shifted', Boolean(state.selected))
 
   if (kind === 'bot') {
     const bot = findBot(id)
@@ -1223,7 +1309,7 @@ function renderBotDrawer(bot) {
     <div class="orca-drawer-header">
       <div class="orca-drawer-top-row">
         <div class="orca-drawer-title-group">
-          ${renderBotAvatarHtml(bot, 32)}
+          ${renderBotAvatarHtml(bot, 32, state.avatarCache)}
           <div style="min-width:0;flex:1">
             <div class="orca-drawer-title">${esc(bot.name)}</div>
             <div class="orca-drawer-sub">
@@ -1342,8 +1428,8 @@ function renderEdgeDrawer(edge) {
             <div class="orca-field">
               <label class="orca-label">连线路径</label>
               <select class="orca-select" id="edgeStyleSelect">
+                <option value="orthogonal" ${edge.style === 'orthogonal' ? 'selected' : ''}>圆角直角折线 (推荐)</option>
                 <option value="bezier" ${edge.style === 'bezier' ? 'selected' : ''}>柔和曲线</option>
-                <option value="orthogonal" ${edge.style === 'orthogonal' ? 'selected' : ''}>直角折线</option>
               </select>
             </div>
           </div>
@@ -1837,7 +1923,7 @@ function renderNeedsYouModal() {
   el.needsModal.innerHTML = `
     <div class="orca-modal-head">
       <div class="orca-row" style="gap:9px">
-        ${renderBotAvatarHtml(bot, 28)}
+        ${renderBotAvatarHtml(bot, 28, state.avatarCache)}
         <div>
           <div class="orca-modal-title">${esc(bot.name)} · 等待你的确认</div>
           <div class="orca-muted">${esc(bot.host)} · ${needsItems.length} 项待拍板</div>
@@ -2079,8 +2165,9 @@ function bindCanvasEvents() {
     })
   })
 
-  el.nodesLayer.querySelectorAll('.orca-bot-token').forEach((node) => {
+  el.nodesLayer.querySelectorAll('[data-bot-key]').forEach((node) => {
     node.addEventListener('mousedown', (e) => {
+      if (state.spacePanning || e.button === 1) return
       if (e.button !== 0) return
       if (e.target.closest('button') || e.target.closest('.orca-port')) return
       e.stopPropagation()
@@ -2165,7 +2252,7 @@ function completeManualWire(sourceKey, targetKey) {
     relation: defaultRel,
     label: defaultLabel,
     description: `当「${srcBot?.name || '调用方'}」需要协助时，调用「${dstBot?.name || '被调用方'}」处理并返回结果。`,
-    style: 'bezier',
+    style: 'orthogonal',
     animated: false,
     createdAt: Date.now(),
     synced: false,
@@ -2177,9 +2264,10 @@ function completeManualWire(sourceKey, targetKey) {
   showToast('已建立连线，请在右侧编辑描述并确认通知双方 Bot')
 }
 
-// ===== Global Viewport Pointer & Wheel Events =====
+// ===== Global Viewport Pointer, Trackpad & Gesture Events =====
 el.viewport.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) return
+  if (e.button !== 0 && e.button !== 1) return
+  if (e.button === 1) e.preventDefault()
   setMoreMenu(false)
   if (state.wire) {
     state.wire = null
@@ -2201,7 +2289,7 @@ window.addEventListener('mousemove', (e) => {
       if (b.key === state.wire.sourceKey) continue
       const p = state.layout.positions[b.key]
       if (!p) continue
-      const av = getAvatarRect(p)
+      const av = getAvatarRect(p, state.viewStyle)
       if (pt.x >= av.x - 14 && pt.x <= av.x + av.w + 14 && pt.y >= av.y - 14 && pt.y <= av.y + av.h + 14) {
         hitKey = b.key
         break
@@ -2259,44 +2347,57 @@ window.addEventListener('mouseup', () => {
   }
 })
 
+// Silky native macOS Trackpad support:
+// - Pinch-to-zoom (ctrlKey/metaKey on wheel, or Safari gesture events): smooth exponential zoom around cursor
+// - Two-finger swipe (any speed/deltaY): pure 2D pan, never accidentally jumping into zoom!
 el.viewport.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault()
-    if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) >= 40) {
-      const rect = el.viewport.getBoundingClientRect()
-      const mx = e.clientX - rect.left
-      const my = e.clientY - rect.top
-      const factor = e.deltaY < 0 ? 1.09 : 0.92
-      const nextScale = Math.min(2.0, Math.max(0.3, state.scale * factor))
-      const ratio = nextScale / state.scale
-      state.tx = mx - (mx - state.tx) * ratio
-      state.ty = my - (my - state.ty) * ratio
-      state.scale = nextScale
-      updateTransform()
+    if (e.ctrlKey || e.metaKey) {
+      const clampedDelta = Math.max(-60, Math.min(60, e.deltaY))
+      const factor = Math.exp(-clampedDelta * 0.01)
+      zoomAroundPoint(e.clientX, e.clientY, factor)
     } else {
-      state.tx -= e.deltaX
-      state.ty -= e.deltaY
+      const mul = e.deltaMode === 1 ? 18 : 1
+      state.tx -= e.deltaX * mul
+      state.ty -= e.deltaY * mul
       updateTransform()
     }
   },
   { passive: false }
 )
 
-el.minimap.addEventListener('mousedown', (e) => {
-  e.stopPropagation()
-  const b = el.minimap._bounds
-  if (!b) return
-  const rect = el.minimap.getBoundingClientRect()
-  const mx = ((e.clientX - rect.left) / rect.width) * el.minimapCanvas.width
-  const my = ((e.clientY - rect.top) / rect.height) * el.minimapCanvas.height
-  const worldX = (mx - b.ox) / b.scale
-  const worldY = (my - b.oy) / b.scale
-  const vp = el.viewport.getBoundingClientRect()
-  state.tx = Math.round(vp.width / 2 - worldX * state.scale)
-  state.ty = Math.round(vp.height / 2 - worldY * state.scale)
-  updateTransform()
+let lastGestureScale = 1
+el.viewport.addEventListener('gesturestart', (e) => {
+  e.preventDefault()
+  lastGestureScale = e.scale || 1
+}, { passive: false })
+
+el.viewport.addEventListener('gesturechange', (e) => {
+  e.preventDefault()
+  const next = e.scale || 1
+  if (lastGestureScale > 0) {
+    zoomAroundPoint(e.clientX || window.innerWidth / 2, e.clientY || window.innerHeight / 2, next / lastGestureScale)
+  }
+  lastGestureScale = next
+}, { passive: false })
+
+// Keep left-sidebar auto-collapse flag synced if user manually expands sidebar while canvas is open
+let prevViewportWidth = window.innerWidth
+window.addEventListener('resize', () => {
+  const curW = window.innerWidth
+  if (hasOrca && document.visibilityState === 'visible' && prevViewportWidth - curW >= 150) {
+    requestWorker('swarm.toggleSidebars', { mode: 'sync-left-open' }).catch(() => {})
+  }
+  prevViewportWidth = curW
 })
+
+function isTypingTarget(target) {
+  if (!target || !(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
@@ -2305,18 +2406,37 @@ window.addEventListener('keydown', (e) => {
     if (state.needsModalBotKey) return closeNeedsYouModal()
     if (state.wire) { state.wire = null; el.viewport.classList.remove('is-connecting'); renderCanvas(); return }
     if (state.selected) selectEntity(null, null)
+    return
+  }
+  if (e.code === 'Space' && !isTypingTarget(e.target) && !state.spacePanning) {
+    state.spacePanning = true
+    el.viewport.classList.add('is-space-pan')
+    return
+  }
+  if ((e.metaKey || e.ctrlKey) && !isTypingTarget(e.target)) {
+    if (e.key === '0') {
+      e.preventDefault()
+      fitToView()
+    } else if (e.key === '=' || e.key === '+') {
+      e.preventDefault()
+      zoomAroundPoint(window.innerWidth / 2, window.innerHeight / 2, 1.16)
+    } else if (e.key === '-') {
+      e.preventDefault()
+      zoomAroundPoint(window.innerWidth / 2, window.innerHeight / 2, 1 / 1.16)
+    }
+  }
+})
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space' && state.spacePanning) {
+    state.spacePanning = false
+    el.viewport.classList.remove('is-space-pan')
   }
 })
 
 // ===== Toolbar & Popover Actions =====
-el.searchInput.addEventListener('input', () => { state.search = el.searchInput.value; renderCanvas() })
-
-el.statusFilterGroup.querySelectorAll('button').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    state.statusFilter = btn.dataset.status || 'all'
-    el.statusFilterGroup.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn))
-    renderCanvas()
-  })
+el.btnToggleStyle?.addEventListener('click', () => {
+  setViewStyle(state.viewStyle === 'card' ? 'avatar' : 'card')
 })
 
 el.btnMoreMenu.addEventListener('click', (e) => {
@@ -2358,17 +2478,28 @@ document.getElementById('btnAddGroup').addEventListener('click', () => {
   renderCanvas()
 })
 
+document.getElementById('btnToggleZones')?.addEventListener('click', () => {
+  state.showAutoZones = !state.showAutoZones
+  renderCanvas()
+})
+
 document.getElementById('btnAutoLayout').addEventListener('click', () => {
-  state.layout.positions = computeAutoLayout(state.snapshot?.bots || [], state.layout.nodeDomains)
+  const expandedHistorySet = new Set(state.layout.expandedHistoryBots || [])
+  const { positions } = computeAutoLayout(
+    state.snapshot?.bots || [],
+    state.layout.nodeDomains,
+    expandedHistorySet,
+    state.settings.showSettledWorkers,
+    state.viewStyle
+  )
+  state.layout.positions = positions
   persistLayoutDebounced()
   renderCanvas()
   fitToView()
-  showToast('已按主机自动整理')
+  showToast('已按主机分区工整排列')
 })
 
 document.getElementById('btnFit').addEventListener('click', fitToView)
-document.getElementById('btnZoomIn').addEventListener('click', () => { state.scale = Math.min(2.0, state.scale * 1.15); updateTransform() })
-document.getElementById('btnZoomOut').addEventListener('click', () => { state.scale = Math.max(0.3, state.scale / 1.15); updateTransform() })
 
 document.getElementById('btnTheme').addEventListener('click', () => {
   const order = ['orca', 'light', 'dark']
@@ -2470,10 +2601,12 @@ async function init() {
 
     window.orca.plugin.on('swarm.snapshot', (snap) => {
       state.liveSnapshot = snap
+      state.bootLoaded = true
       if (!state.demoMode) {
         state.snapshot = snap
         renderCanvas()
         if (state.selected?.kind === 'bot' && state.drawerTab !== 'chat') renderDrawer()
+        void fetchMissingAvatars(snap?.bots || [])
       }
     })
     window.orca.plugin.on('swarm.layoutUpdated', (layout) => {
@@ -2487,27 +2620,36 @@ async function init() {
 
     try {
       const boot = await requestWorker('swarm.getBootstrap', { forceRefresh: false })
+      state.bootLoaded = true
       state.settings = boot.settings || state.settings
       state.computerUse = boot.computerUse || state.computerUse
+      if (boot.avatars) Object.assign(state.avatarCache, boot.avatars)
       state.liveSnapshot = boot.snapshot
       const docVal = state.docSession?.value ? normalizeScene(state.docSession.value) : createDefaultScene()
       const globalVal = normalizeScene(boot.layout)
       state.liveLayout = globalVal.updatedAt >= docVal.updatedAt ? globalVal : docVal
       state.snapshot = state.liveSnapshot
       state.layout = state.liveLayout
+      state.viewStyle = state.layout.viewStyle === 'avatar' ? 'avatar' : 'card'
       applyTheme(state.settings.defaultThemeMode || 'orca')
       renderCanvas()
       fitToView()
+      void fetchMissingAvatars(boot.snapshot?.bots || [])
     } catch (err) {
+      state.bootLoaded = true
+      renderCanvas()
       showToast(`初始化失败：${String(err)}`, 4000)
     }
   } else {
+    state.bootLoaded = true
     const injected = window.__BOTS_SWARM_BOOTSTRAP__
     if (injected) {
+      if (injected.avatars) Object.assign(state.avatarCache, injected.avatars)
       state.snapshot = injected.snapshot
       state.liveSnapshot = injected.snapshot
       state.layout = normalizeScene(injected.layout)
       state.liveLayout = state.layout
+      state.viewStyle = injected.viewStyle || state.layout.viewStyle || 'card'
       state.demoChats = injected.demoChatHistories || {}
       state.demoMode = Boolean(injected.demoMode)
       applyTheme(injected.themeMode || 'light')
@@ -2517,6 +2659,7 @@ async function init() {
       state.liveSnapshot = demo.snapshot
       state.layout = normalizeScene(demo.layout)
       state.liveLayout = state.layout
+      state.viewStyle = state.layout.viewStyle || 'card'
       state.demoChats = demo.demoChatHistories
       state.demoMode = true
       applyTheme('light')
@@ -2531,6 +2674,7 @@ async function init() {
       openCreateBotModal,
       closeCreateBotModal,
       applyTheme,
+      setViewStyle,
       fitToView,
       setDrawerTab: (tab) => { state.drawerTab = tab; renderDrawer() }
     }

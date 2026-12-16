@@ -298,6 +298,7 @@ export function createEmptyLayout(): GlobalLayoutState {
   return {
     version: 1,
     updatedAt: 0,
+    viewStyle: 'card',
     positions: {},
     manualEdges: [],
     groups: [],
@@ -414,6 +415,7 @@ export function normalizeLayout(raw: unknown): GlobalLayoutState {
   return {
     version: 1,
     updatedAt: typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0,
+    viewStyle: obj.viewStyle === 'avatar' ? 'avatar' : 'card',
     positions,
     manualEdges,
     groups,
@@ -487,6 +489,7 @@ export function mergeLayouts(
   return {
     version: 1,
     updatedAt: Math.max(base.updatedAt, outside.updatedAt, mine.updatedAt, Date.now()),
+    viewStyle: mine.viewStyle !== base.viewStyle ? mine.viewStyle : outside.viewStyle,
     positions: mergeRecordByKey(base.positions, outside.positions, mine.positions),
     manualEdges: mergeArrayById(base.manualEdges, outside.manualEdges, mine.manualEdges),
     groups: mergeArrayById(base.groups, outside.groups, mine.groups),
@@ -497,9 +500,15 @@ export function mergeLayouts(
   }
 }
 
-export function correlateSwarmSnapshot(input: CorrelateInput): SwarmSnapshot {
+export interface CorrelatedSwarmResult {
+  snapshot: SwarmSnapshot
+  avatarMap: Record<string, string>
+}
+
+export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): CorrelatedSwarmResult {
   const nowMs = input.nowMs ?? Date.now()
   const warnings = [...(input.warnings ?? [])]
+  const avatarMap: Record<string, string> = {}
 
   // 1. Index local/remote host metadata (bot.json + SOUL.md)
   const botMetaByEnvAndId = new Map<string, LocalBotMetadata>()
@@ -684,8 +693,16 @@ export function correlateSwarmSnapshot(input: CorrelateInput): SwarmSnapshot {
         : DEFAULT_MASCOTS
     const avatar =
       meta?.avatar || mascotPool[hashString(rawBot.id || rawBot.name) % mascotPool.length]
-    const resolvedAvatarDataUri =
-      meta?.avatarDataUri ?? resolveMascotDataUri(avatar, input.mascotCatalog) ?? null
+    const resolvedMascotUri = resolveMascotDataUri(avatar, input.mascotCatalog)
+    let avatarKey = avatar
+    if (meta?.avatarDataUri) {
+      avatarKey = `custom:${key}`
+      avatarMap[avatarKey] = meta.avatarDataUri
+    } else if (resolvedMascotUri) {
+      const normId = avatar.trim().replace(/^mascot:/i, '').toUpperCase()
+      avatarKey = `mascot:${normId}`
+      avatarMap[avatarKey] = resolvedMascotUri
+    }
 
     const latestChat = [...chats].sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))[0]
     const latestSnippet =
@@ -705,7 +722,8 @@ export function correlateSwarmSnapshot(input: CorrelateInput): SwarmSnapshot {
       agent: rawBot.agent || meta?.agent || 'antigravity',
       paused: Boolean(rawBot.paused),
       avatar,
-      avatarDataUri: resolvedAvatarDataUri,
+      avatarKey,
+      avatarDataUri: null,
       specialty: truncate(rawBot.specialty ?? meta?.soulSummary, 160),
       soulPreview: meta?.soulPreview ?? null,
       worktreeId: homeWorktree?.worktreeId ?? null,
@@ -1353,7 +1371,7 @@ export function correlateSwarmSnapshot(input: CorrelateInput): SwarmSnapshot {
       reachable: b.reachable,
       botCount: envBots.length,
       activeWorkerCount: activeW,
-      error: b.error
+      error: b.error ?? null
     }
   })
 
@@ -1366,7 +1384,7 @@ export function correlateSwarmSnapshot(input: CorrelateInput): SwarmSnapshot {
     allSubagents.push(...ow.subagents)
   }
 
-  return {
+  const snapshot: SwarmSnapshot = {
     generatedAt: nowMs,
     localHost: input.localHost,
     environments,
@@ -1386,4 +1404,10 @@ export function correlateSwarmSnapshot(input: CorrelateInput): SwarmSnapshot {
     },
     warnings
   }
+
+  return { snapshot, avatarMap }
+}
+
+export function correlateSwarmSnapshot(input: CorrelateInput): SwarmSnapshot {
+  return correlateSwarmSnapshotWithAvatars(input).snapshot
 }

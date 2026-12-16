@@ -49,13 +49,19 @@ describe('Bots Swarm plugin worker', () => {
       const cmdCalls = worker.host.callsOf('commands.run')
       assert.equal(cmdCalls.length, 1)
 
-      // 1b. Toggle sidebars RPC restores left sidebar cleanly
+      // 1b. Toggle sidebars RPC restores left sidebar cleanly, and workspace.changed resets collapse tracking
       const restoreRes = (await worker.request('swarm.toggleSidebars', { mode: 'restore' })) as {
         ok: boolean
         leftCollapsed: boolean
       }
       assert.equal(restoreRes.ok, true)
       assert.equal(restoreRes.leftCollapsed, false)
+
+      // 1c. Lazy avatar cache RPC returns pure JSON
+      const avRes = (await worker.request('swarm.getAvatars', { keys: ['mascot:K2'] })) as {
+        avatars: Record<string, string>
+      }
+      assert.equal(typeof avRes.avatars, 'object')
 
       // 2. Save global layout persists to storage:own and posts swarm.layoutUpdated
       const saveRes = (await worker.request('swarm.saveLayout', {

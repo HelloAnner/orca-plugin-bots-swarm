@@ -3,7 +3,8 @@ import { accessSync, constants, existsSync } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import {
-  correlateSwarmSnapshot,
+  correlateSwarmSnapshotWithAvatars,
+  type CorrelatedSwarmResult,
   type EnvironmentRawBundle,
   type RawAgentListEntry,
   type RawBotChatEntry,
@@ -142,7 +143,7 @@ export async function collectSwarmSnapshot(options: {
   settings: SwarmSettings
   liveAgentPatches: LiveAgentStatusPatch[]
   hookSubagents: HookSubagentObservation[]
-}): Promise<SwarmSnapshot> {
+}): Promise<CorrelatedSwarmResult> {
   const warnings: string[] = []
   const localHost = getLocalHostLabel()
 
@@ -251,7 +252,7 @@ export async function collectSwarmSnapshot(options: {
       : [])
   ])
 
-  return correlateSwarmSnapshot({
+  return correlateSwarmSnapshotWithAvatars({
     localHost,
     rawBots,
     rawEnvironments,

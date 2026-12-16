@@ -73,9 +73,19 @@ html, body {
 }
 
 .sb-btn.primary {
-  background: var(--orca-primary, #171717);
-  border-color: var(--orca-primary, #171717);
-  color: var(--orca-primary-foreground, #fafafa);
+  background: #171717;
+  border-color: #171717;
+  color: #fafafa;
+}
+
+.sb-btn.primary:hover {
+  opacity: 0.88;
+}
+
+html.dark .sb-btn.primary {
+  background: #f5f5f5;
+  border-color: #f5f5f5;
+  color: #171717;
 }
 
 .sb-icon-btn {
@@ -156,7 +166,7 @@ html, body {
 }
 
 .sb-bot-row:hover {
-  border-color: var(--orca-primary, #2563eb);
+  border-color: rgba(15, 23, 42, 0.24);
 }
 
 .sb-bot-row.is-working {

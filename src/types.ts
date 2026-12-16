@@ -113,6 +113,9 @@ export interface BotNode {
   agent: string
   paused: boolean
   avatar: string
+  /** Lightweight deduplicated lookup key into the avatar map (e.g. "mascot:K2" or "custom:<botKey>") */
+  avatarKey: string
+  /** Omitted (null) in high-frequency snapshot pushes to stay well under 256 KiB; resolved via avatarMap */
   avatarDataUri: string | null
   specialty: string | null
   soulPreview: string | null
@@ -204,6 +207,7 @@ export interface NodePosition {
 export interface GlobalLayoutState {
   version: 1
   updatedAt: number
+  viewStyle?: 'card' | 'avatar'
   positions: Record<string, NodePosition>
   manualEdges: ManualEdge[]
   groups: GroupFrame[]
@@ -220,7 +224,7 @@ export interface EnvironmentStatus {
   reachable: boolean
   botCount: number
   activeWorkerCount: number
-  error?: string
+  error: string | null
 }
 
 export interface SwarmMetrics {

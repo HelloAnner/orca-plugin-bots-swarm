@@ -75,8 +75,8 @@ html[data-theme="orca"]:not(.dark) {
   --accent: var(--orca-accent, #f5f5f5);
   --fg: var(--orca-foreground, #0a0a0a);
   --muted-fg: var(--orca-muted-foreground, #696969);
-  --primary: var(--orca-primary, #171717);
-  --primary-fg: var(--orca-primary-foreground, #fafafa);
+  --primary: #171717;
+  --primary-fg: #fafafa;
   --border: var(--orca-border, #e5e5e5);
 }
 
@@ -98,39 +98,42 @@ html, body {
   user-select: none;
 }
 
-/* ===== Orca Top Header Bar (Clean, Uncluttered, Zero Clipping) ===== */
+/* ===== Minimal Floating Corner Controls (Edge-to-Edge Canvas) ===== */
 .orca-toolbar {
   position: fixed;
   top: 12px;
   left: 14px;
   right: 14px;
-  height: 42px;
   z-index: 40;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 10px 0 12px;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.orca-float-pill {
+  pointer-events: auto;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px 0 11px;
   background: var(--card-elevated);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-card);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 6px 18px -8px rgba(0, 0, 0, 0.08);
+}
+
+.orca-tb-right {
+  padding: 0 6px;
 }
 
 .orca-tb-left,
-.orca-tb-center,
 .orca-tb-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   min-width: 0;
-}
-
-.orca-tb-center {
-  flex: 1;
-  justify-content: center;
 }
 
 .orca-brand {
@@ -384,6 +387,14 @@ html, body {
   cursor: grabbing;
 }
 
+.orca-viewport.is-space-pan {
+  cursor: grab;
+}
+
+.orca-viewport.is-space-pan * {
+  cursor: grab !important;
+}
+
 .orca-viewport.is-connecting {
   cursor: crosshair;
 }
@@ -417,12 +428,50 @@ html, body {
   cursor: pointer;
 }
 
-/* ===== Quiet Neutral Group Frame ===== */
+/* ===== Auto Host / Domain Zone Containers + Custom Group Frames ===== */
+.orca-auto-zone {
+  position: absolute;
+  border-radius: 16px;
+  border: 1px dashed var(--border-strong);
+  background: rgba(15, 23, 42, 0.016);
+  pointer-events: none;
+  transition: left 180ms ease, top 180ms ease, width 180ms ease, height 180ms ease;
+}
+
+html[data-theme="dark"] .orca-auto-zone,
+html[data-theme="orca"].dark .orca-auto-zone {
+  background: rgba(255, 255, 255, 0.02);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+.orca-zone-badge {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2.5px 9px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--muted-fg);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+}
+
+.orca-zone-count {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--faint-fg);
+}
+
 .orca-group-frame {
   position: absolute;
-  border-radius: var(--radius-lg);
+  border-radius: 16px;
   border: 1px dashed var(--border-strong);
-  background: rgba(120, 120, 120, 0.025);
+  background: rgba(120, 120, 120, 0.028);
 }
 
 .orca-group-header {
@@ -467,10 +516,265 @@ html, body {
   border-radius: 0 0 3px 0;
 }
 
-/* ===== Pure Minimal Orca Avatar-Token Node (No Boxy Card!) ===== */
+/* ===== Executive Enterprise Bot Card (204×84, Default Style) ===== */
+.orca-bot-card {
+  position: absolute;
+  width: 204px;
+  height: 84px;
+  padding: 9px 11px 7px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.035), 0 4px 12px -4px rgba(0, 0, 0, 0.055);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms ease, box-shadow 160ms ease, opacity 150ms ease;
+}
+
+.orca-bot-card:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.05), 0 10px 22px -6px rgba(0, 0, 0, 0.085);
+}
+
+.orca-bot-card.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(23, 23, 23, 0.14), 0 8px 22px -6px rgba(0, 0, 0, 0.12);
+}
+
+html[data-theme="dark"] .orca-bot-card.is-selected,
+html[data-theme="orca"].dark .orca-bot-card.is-selected {
+  box-shadow: 0 0 0 2px rgba(245, 245, 245, 0.22), 0 10px 26px -6px rgba(0, 0, 0, 0.65);
+}
+
+.orca-bot-card.is-connect-target {
+  border-color: var(--sig-call);
+  box-shadow: 0 0 0 3px var(--sig-call-soft), 0 8px 20px -6px rgba(2, 132, 199, 0.2);
+}
+
+.orca-bot-card.is-paused {
+  opacity: 0.62;
+}
+
+.orca-bot-card.is-paused .orca-card-avatar-wrap {
+  filter: grayscale(0.45);
+}
+
+.orca-bot-card.glow-conversing {
+  border-color: rgba(16, 185, 129, 0.48);
+  animation: orca-card-glow-live 2.8s ease-in-out infinite;
+}
+
+.orca-bot-card.glow-needs-you {
+  border-color: rgba(245, 158, 11, 0.62);
+  animation: orca-card-glow-needs 2.4s ease-in-out infinite;
+}
+
+.orca-bot-card.glow-linked:not(.glow-conversing):not(.glow-needs-you) {
+  border-color: rgba(2, 132, 199, 0.45);
+  animation: orca-card-glow-linked 2.5s ease-in-out infinite;
+}
+
+@keyframes orca-card-glow-live {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.14), 0 4px 14px -2px rgba(16, 185, 129, 0.16);
+  }
+  50% {
+    box-shadow: 0 0 0 4.5px rgba(16, 185, 129, 0.08), 0 6px 20px 0px rgba(14, 165, 233, 0.2);
+  }
+}
+
+@keyframes orca-card-glow-needs {
+  0%, 100% {
+    box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.18), 0 4px 14px -2px rgba(245, 158, 11, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.09), 0 6px 20px 0px rgba(245, 158, 11, 0.22);
+  }
+}
+
+@keyframes orca-card-glow-linked {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.14), 0 4px 14px -2px rgba(2, 132, 199, 0.16);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(2, 132, 199, 0.08), 0 6px 18px 0px rgba(2, 132, 199, 0.18);
+  }
+}
+
+.orca-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.orca-card-avatar-wrap {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  background: var(--muted);
+}
+
+.orca-card-avatar-wrap .orca-avatar {
+  width: 100% !important;
+  height: 100% !important;
+  border-radius: 7px !important;
+  border: none !important;
+}
+
+.orca-card-title-col {
+  min-width: 0;
+  flex: 1;
+}
+
+.orca-card-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--fg);
+  letter-spacing: -0.015em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-card-desc {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--muted-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+
+.orca-card-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.orca-card-badge.live {
+  background: var(--sig-live-soft);
+  color: var(--sig-live);
+}
+
+.orca-card-badge.live .orca-dot {
+  animation: orca-dot-pulse 1.8s ease-in-out infinite;
+}
+
+.orca-card-badge.needs {
+  border: 1px solid var(--sig-warn-border);
+  background: var(--sig-warn-bg);
+  color: var(--sig-warn);
+  cursor: pointer;
+  transition: transform 110ms ease, filter 110ms ease;
+}
+
+.orca-card-badge.needs:hover {
+  transform: scale(1.06);
+  filter: brightness(0.97);
+}
+
+.orca-card-badge.wait {
+  background: var(--muted);
+  color: var(--muted-fg);
+}
+
+.orca-card-badge.fail {
+  background: var(--sig-danger-bg);
+  color: var(--sig-danger);
+}
+
+.orca-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(0, 0, 0, 0.045);
+  min-width: 0;
+}
+
+html[data-theme="dark"] .orca-card-foot,
+html[data-theme="orca"].dark .orca-card-foot {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+.orca-card-host {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--faint-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orca-card-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.orca-card-worker-btn {
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.orca-card-worker-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--accent);
+}
+
+.orca-card-worker-btn.is-active {
+  background: var(--sig-live-soft);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--sig-live);
+}
+
+.orca-card-agent {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--faint-fg);
+  opacity: 0.78;
+}
+
+.orca-bot-card:hover .orca-port,
+.orca-bot-card.is-selected .orca-port {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* ===== Pure Minimal Orca Avatar-Token Node (Fixed 112px Grid Slot) ===== */
 .orca-bot-token {
   position: absolute;
-  width: 86px;
+  width: 112px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -762,27 +1066,34 @@ html[data-theme="orca"].dark .orca-token-tile {
 .orca-port-bottom { bottom: -5px; left: calc(50% - 4.5px); }
 .orca-port-left { left: -5px; top: calc(50% - 4.5px); }
 
-/* ===== Ultra-Compact Tier-2 Satellite Worker Chip ===== */
+/* ===== Left-Aligned Tree-Trunk Worker Chip ===== */
 .orca-worker-chip {
   position: absolute;
-  width: 128px;
-  height: 26px;
+  width: 136px;
+  height: 24px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--card);
   border: 1px solid var(--border);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
   cursor: pointer;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   transition: border-color 120ms ease, opacity 140ms ease, transform 110ms ease;
+}
+
+.orca-viewport.is-card-mode .orca-worker-chip {
+  width: 184px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
 }
 
 .orca-worker-chip:hover,
 .orca-worker-chip.is-selected {
   border-color: var(--primary);
-  transform: translateY(-1px);
+  transform: translateX(1px);
 }
 
 .orca-worker-chip.is-active {
@@ -794,8 +1105,8 @@ html[data-theme="orca"].dark .orca-token-tile {
 }
 
 .orca-worker-chip-dot {
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -814,11 +1125,11 @@ html[data-theme="orca"].dark .orca-token-tile {
   flex: 1;
 }
 
-/* ===== Ultra-Compact Tier-3 Subagent Micro-Chip ===== */
+/* ===== Indented Tier-3 Subagent Micro-Chip ===== */
 .orca-subagent-pill {
   position: absolute;
-  width: 108px;
-  height: 22px;
+  width: 122px;
+  height: 21px;
   padding: 0 7px;
   border-radius: 999px;
   background: var(--card);
@@ -828,6 +1139,13 @@ html[data-theme="orca"].dark .orca-token-tile {
   gap: 5px;
   cursor: pointer;
   transition: border-color 120ms ease, opacity 140ms ease;
+}
+
+.orca-viewport.is-card-mode .orca-subagent-pill {
+  width: 168px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 7px;
 }
 
 .orca-subagent-pill:hover,
@@ -943,14 +1261,13 @@ html[data-theme="orca"].dark .orca-token-tile {
 .orca-branch-path {
   fill: none;
   stroke: var(--border-strong);
-  stroke-width: 1.2;
-  stroke-dasharray: 3 3;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .orca-branch-path.is-active {
-  stroke: rgba(16, 185, 129, 0.55);
-  stroke-dasharray: 4 3;
-  animation: orca-dash-flow 1.2s linear infinite;
+  stroke: rgba(16, 185, 129, 0.58);
 }
 
 .orca-edge-pill {
@@ -1511,52 +1828,6 @@ html[data-theme="orca"].dark .orca-token-tile {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-}
-
-/* ===== Bottom Bar & Minimap ===== */
-.orca-bottom-bar {
-  position: fixed;
-  left: 14px;
-  bottom: 14px;
-  z-index: 35;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 8px;
-  border-radius: 9px;
-  background: var(--card-elevated);
-  backdrop-filter: blur(10px);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-card);
-  font-size: 11px;
-  color: var(--muted-fg);
-}
-
-.orca-minimap {
-  position: fixed;
-  right: 14px;
-  bottom: 14px;
-  width: 168px;
-  height: 106px;
-  z-index: 35;
-  border-radius: var(--radius);
-  background: var(--card-elevated);
-  backdrop-filter: blur(10px);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-  transition: right 210ms cubic-bezier(0.22, 1, 0.36, 1);
-  cursor: pointer;
-}
-
-.orca-minimap.drawer-shifted {
-  right: 452px;
-}
-
-.orca-minimap canvas {
-  width: 100%;
-  height: 100%;
-  display: block;
 }
 
 /* ===== Toast & Empty State ===== */

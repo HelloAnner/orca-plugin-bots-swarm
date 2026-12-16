@@ -207,7 +207,7 @@ export async function checkComputerUseStatus(
       available: false,
       hasPermission: false,
       provider: null,
-      reason: cap.error
+      reason: cap.error ?? null
     }
     cachedComputerStatus = { value: val, expiresAt: now + 30_000 }
     return val
@@ -221,7 +221,7 @@ export async function checkComputerUseStatus(
     available: true,
     hasPermission: wins.ok,
     provider: cap.data.provider ?? 'orca-computer-use',
-    reason: wins.ok ? undefined : wins.error
+    reason: wins.ok ? null : wins.error ?? null
   }
   cachedComputerStatus = { value: val, expiresAt: now + 15_000 }
   return val

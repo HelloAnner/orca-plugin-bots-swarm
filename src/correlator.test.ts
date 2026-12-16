@@ -1,15 +1,15 @@
 import { assert, describe, test } from 'orca/testing'
 import {
-  correlateSwarmSnapshot,
+  correlateSwarmSnapshotWithAvatars,
   createEmptyLayout,
   mergeLayouts,
   normalizeLayout
 } from './correlator.ts'
 
 describe('correlateSwarmSnapshot', () => {
-  test('correlates multi-host bots, 3-tier worker/subagent fission, mascot avatars, glows, and live collab edges', () => {
+  test('correlates multi-host bots, decouples deduplicated avatarMap, guarantees pure JSON, and attaches 3-tier fission + live collab edges', () => {
     const now = 1_800_000_000_000
-    const snap = correlateSwarmSnapshot({
+    const { snapshot: snap, avatarMap } = correlateSwarmSnapshotWithAvatars({
       nowMs: now,
       localHost: '1001',
       rawEnvironments: [{ id: 'env-1002', name: '1002' }],
@@ -259,20 +259,35 @@ describe('correlateSwarmSnapshot', () => {
 
     assert.equal(snap.bots.length, 4)
 
+    // Snapshot must NEVER embed heavy base64 blobs or explicit `undefined` properties
+    for (const env of snap.environments) {
+      assert.equal(env.error, null)
+    }
+    const serializedBytes = new TextEncoder().encode(JSON.stringify(snap)).length
+    assert.ok(serializedBytes < 30 * 1024, `Expected slim snapshot < 30 KiB, got ${serializedBytes}`)
+    // Ensure round-trip JSON equality (no explicit undefined fields)
+    assert.deepEqual(snap, JSON.parse(JSON.stringify(snap)))
+
     const bt = snap.bots.find((b) => b.name === 'breakthrough')!
-    assert.equal(bt.avatarDataUri, 'data:image/webp;base64,SzI=')
+    assert.equal(bt.avatarDataUri, null)
+    assert.equal(bt.avatarKey, 'mascot:K2')
+    assert.equal(avatarMap[bt.avatarKey], 'data:image/webp;base64,SzI=')
     assert.equal(bt.statusKind, 'idle')
 
     const dev = snap.bots.find((b) => b.name === '新悟帆开发')!
-    assert.equal(dev.avatarDataUri, 'data:image/webp;base64,TDI=')
+    assert.equal(dev.avatarDataUri, null)
+    assert.equal(dev.avatarKey, 'mascot:L2')
+    assert.equal(avatarMap[dev.avatarKey], 'data:image/webp;base64,TDI=')
     assert.equal(dev.statusKind, 'needs-you')
     assert.equal(dev.glow, 'needs-you')
     assert.equal(dev.needsYouCount, 1)
     assert.equal(dev.items[0].questionOptions[0].recommended, true)
 
     const rev = snap.bots.find((b) => b.name === '新悟帆 reviewer')!
-    // Custom avatarDataUri takes precedence over mascotCatalog!
-    assert.equal(rev.avatarDataUri, 'data:image/png;base64,Q1VTVE9N')
+    // Custom bot avatar gets its own deduplicated custom:<botKey> entry and takes precedence!
+    assert.equal(rev.avatarDataUri, null)
+    assert.equal(rev.avatarKey, `custom:${rev.key}`)
+    assert.equal(avatarMap[rev.avatarKey], 'data:image/png;base64,Q1VTVE9N')
     assert.equal(rev.statusKind, 'working')
     assert.equal(rev.glow, 'conversing')
     // Worker attributed to reviewer via parentPaneKey even though worktree.bot is 新悟帆开发!

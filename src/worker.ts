@@ -108,8 +108,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let currentSettings: SwarmSettings = readSettingsDefaults({})
   let currentLayout: GlobalLayoutState = createEmptyLayout()
   let latestSnapshot: SwarmSnapshot | null = null
+  let latestAvatarMap: Record<string, string> = {}
   let refreshInFlight: Promise<SwarmSnapshot> | null = null
   let leftSidebarCollapsedBySwarm = false
+  let lastCanvasWorkspaceId: string | null = null
 
   async function loadSettings(): Promise<SwarmSettings> {
     try {
@@ -177,14 +179,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   async function refreshSnapshot(force = false): Promise<SwarmSnapshot> {
     if (refreshInFlight && !force) return refreshInFlight
     const task = (async () => {
-      const snap = await collectSwarmSnapshot({
+      const { snapshot, avatarMap } = await collectSwarmSnapshot({
         settings: currentSettings,
         liveAgentPatches: Array.from(liveAgentPatches.values()),
         hookSubagents: Array.from(hookSubagents.values())
       })
-      if (workerDisposed) return snap
-      const cleanSnap = toPlainJson(snap)
+      if (workerDisposed) return snapshot
+      const cleanSnap = toPlainJson(snapshot)
       latestSnapshot = cleanSnap
+      latestAvatarMap = { ...latestAvatarMap, ...avatarMap }
+      // `cleanSnap` carries only lightweight avatarKey (zero base64 blobs), staying well under 30 KiB!
       orca.panels.post('swarm.snapshot', cleanSnap)
       await updateStatusBar(cleanSnap)
       return cleanSnap
@@ -212,6 +216,14 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   async function toggleSidebars(input: ToggleSidebarsInput): Promise<ToggleSidebarsResult> {
     try {
+      if (input.mode === 'sync-left-open') {
+        leftSidebarCollapsedBySwarm = false
+        return toPlainJson({
+          ok: true,
+          leftCollapsed: false,
+          message: 'synced'
+        })
+      }
       if (input.mode === 'toggle-left') {
         await orca.host.call('commands.run', { action: 'sidebar.left.toggle' })
         leftSidebarCollapsedBySwarm = !leftSidebarCollapsedBySwarm
@@ -318,6 +330,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         })
       }
 
+      lastCanvasWorkspaceId = targetWs.id
+
       // Expand into true full-window canvas by collapsing sidebars
       const wantFullscreen = options?.fullscreen !== false
       if (options?.fromRightSidebar) {
@@ -404,15 +418,36 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         latestSnapshot && !input?.forceRefresh ? Promise.resolve(latestSnapshot) : refreshSnapshot(true),
         checkComputerUseStatus()
       ])
+      // Only include the deduplicated avatars actually referenced by the current bots
+      const usedAvatars: Record<string, string> = {}
+      for (const bot of snapshot.bots) {
+        if (bot.avatarKey && latestAvatarMap[bot.avatarKey]) {
+          usedAvatars[bot.avatarKey] = latestAvatarMap[bot.avatarKey]
+        }
+      }
       return toPlainJson({
         snapshot,
         layout: currentLayout,
         settings: currentSettings,
-        computerUse
+        computerUse,
+        avatars: usedAvatars
       })
     }),
     orca.panels.handle('swarm.refresh', async () => {
       return toPlainJson(await refreshSnapshot(true))
+    }),
+    orca.panels.handle('swarm.getAvatars', async (input) => {
+      const reqKeys = input?.keys
+      if (Array.isArray(reqKeys) && reqKeys.length > 0) {
+        const subset: Record<string, string> = {}
+        for (const k of reqKeys) {
+          if (typeof k === 'string' && latestAvatarMap[k]) {
+            subset[k] = latestAvatarMap[k]
+          }
+        }
+        return toPlainJson({ avatars: subset })
+      }
+      return toPlainJson({ avatars: latestAvatarMap })
     }),
     orca.panels.handle('swarm.saveLayout', async (input) => {
       const saved = await persistGlobalLayout(input.layout)
@@ -519,7 +554,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     orca.events.on('workspace.removed', () => {
       scheduleDebouncedRefresh(500)
     }),
-    orca.events.on('workspace.changed', () => {
+    orca.events.on('workspace.changed', (ev) => {
+      const evWs = (ev as { workspaceId?: string } | undefined)?.workspaceId
+      if (lastCanvasWorkspaceId && evWs && evWs !== lastCanvasWorkspaceId) {
+        leftSidebarCollapsedBySwarm = false
+      }
       scheduleDebouncedRefresh(600)
     })
   )

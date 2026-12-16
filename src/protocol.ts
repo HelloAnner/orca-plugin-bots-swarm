@@ -11,6 +11,15 @@ export interface SwarmBootstrapPayload {
   layout: GlobalLayoutState
   settings: SwarmSettings
   computerUse: ComputerUseStatus
+  avatars: Record<string, string>
+}
+
+export interface GetAvatarsInput {
+  keys?: string[]
+}
+
+export interface GetAvatarsResult {
+  avatars: Record<string, string>
 }
 
 export interface FocusActionInput {
@@ -41,7 +50,7 @@ export interface OpenCanvasResult {
 }
 
 export interface ToggleSidebarsInput {
-  mode: 'toggle-left' | 'toggle-right' | 'fullscreen' | 'restore'
+  mode: 'toggle-left' | 'toggle-right' | 'fullscreen' | 'restore' | 'sync-left-open'
 }
 
 export interface ToggleSidebarsResult {
@@ -106,7 +115,7 @@ export interface ComputerUseStatus {
   available: boolean
   hasPermission: boolean
   provider: string | null
-  reason?: string
+  reason: string | null
 }
 
 export interface InstalledAgentOption {
@@ -239,6 +248,10 @@ declare module 'orca' {
     'swarm.refresh': {
       input: undefined
       output: SwarmSnapshot
+    }
+    'swarm.getAvatars': {
+      input: GetAvatarsInput | undefined
+      output: GetAvatarsResult
     }
     'swarm.saveLayout': {
       input: { layout: GlobalLayoutState }

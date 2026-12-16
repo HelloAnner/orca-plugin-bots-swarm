@@ -1,5 +1,5 @@
-// Minimal monochrome fallback avatar matching Orca's native neutral UI when local Orca desktop assets aren't present.
-// Primary path always renders bot.avatarDataUri loaded at runtime from Orca.app / bot folder.
+// Minimal Orca-native avatar renderer backed by a deduplicated runtime avatarCache.
+// Supports both `avatarDataUri` (standalone/demo) and `avatarKey` -> `avatarCache[avatarKey]`.
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -23,13 +23,29 @@ function pickInitial(name, avatarId) {
   return 'B'
 }
 
-export function renderBotAvatarHtml(bot, size = 32) {
+export function resolveAvatarSrc(bot, avatarCache = {}) {
+  if (!bot) return null
+  if (typeof bot.avatarDataUri === 'string' && bot.avatarDataUri.startsWith('data:image/')) {
+    return bot.avatarDataUri
+  }
+  const key = bot.avatarKey || bot.avatar
+  if (key && typeof avatarCache[key] === 'string' && avatarCache[key].startsWith('data:image/')) {
+    return avatarCache[key]
+  }
+  if (bot.avatar && typeof avatarCache[bot.avatar] === 'string' && avatarCache[bot.avatar].startsWith('data:image/')) {
+    return avatarCache[bot.avatar]
+  }
+  return null
+}
+
+export function renderBotAvatarHtml(bot, size = 54, avatarCache = {}) {
   const radius = Math.round(size * 0.28)
-  if (bot && typeof bot.avatarDataUri === 'string' && bot.avatarDataUri.startsWith('data:image/')) {
-    return `<span class="orca-avatar orca-avatar-img" style="width:${size}px;height:${size}px;border-radius:${radius}px"><img src="${escapeHtml(bot.avatarDataUri)}" alt="${escapeHtml(bot.name || 'Bot')}" draggable="false" /></span>`
+  const src = resolveAvatarSrc(bot, avatarCache)
+  if (src) {
+    return `<span class="orca-avatar orca-avatar-img" style="width:${size}px;height:${size}px;border-radius:${radius}px"><img src="${escapeHtml(src)}" alt="${escapeHtml(bot.name || 'Bot')}" draggable="false" /></span>`
   }
 
   const label = pickInitial(bot?.name, bot?.avatar)
-  const fontSize = label.length > 1 ? Math.round(size * 0.35) : Math.round(size * 0.43)
+  const fontSize = label.length > 1 ? Math.round(size * 0.34) : Math.round(size * 0.42)
   return `<span class="orca-avatar orca-avatar-fallback" style="width:${size}px;height:${size}px;border-radius:${radius}px;font-size:${fontSize}px">${escapeHtml(label)}</span>`
 }
