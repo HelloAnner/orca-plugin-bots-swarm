@@ -475,8 +475,8 @@ export function splitSystemNoise(rawText) {
     }
   }
 
-  // 3. Multi-line `──── From: ... ────` envelope followed by optional trailing `[Agent mail...]`
-  const mailFooterMatch = text.match(/\n\n(\[Agent mail[\s\S]{30,}\])$/)
+  // 3. Multi-line `──── From: ... ────` envelope followed by optional trailing `[Agent mail...]` (including truncated)
+  const mailFooterMatch = text.match(/\n\n(\[Agent mail[\s\S]{30,}(?:\]|\.\.\.\s*\(truncated\)))$/)
   if (mailFooterMatch) {
     const main = text.slice(0, mailFooterMatch.index).trim()
     return {

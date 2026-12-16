@@ -99,6 +99,11 @@ describe('markdown renderer & system noise folding', () => {
     const split2 = splitSystemNoise(mailMsg)
     assert.ok(split2.noiseLabel?.includes('Agent Mail'))
     assert.equal(split2.mainText, '请开始执行 v5。')
+
+    const truncMail = '──── From: coordinator ────\n请先合并 origin/main。\n\n[Agent mail. Status never wakes: put where your work stands on your item...\n... (truncated)'
+    const split3 = splitSystemNoise(truncMail)
+    assert.ok(split3.noiseLabel?.includes('Agent Mail'))
+    assert.ok(!split3.mainText.includes('Status never wakes'))
   })
 
   test('renders inline images, local image paths, [附件图片], and [Image #N] pills while neutralizing unsafe image URLs', () => {
