@@ -5,9 +5,11 @@ import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
 import * as workerMod from './worker.ts'
 
 describe('Bots Swarm plugin worker', () => {
-  test('opens full canvas creating .bots-swarm/.gitignore, saves global layout, previews handshake, and observes hooks cleanly', async () => {
+  test('opens full canvas creating .bots-swarm/.gitignore, saves global layout to storage and disk, recovers across worker restarts, previews handshake, and observes hooks cleanly', async () => {
     const tmpWs = await fsp.mkdtemp(path.join(os.tmpdir(), 'bots-swarm-ws-'))
-    workerMod.configureWorkerForTest({ disableAutoCollect: true })
+    const tmpDiskDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bots-swarm-disk-'))
+    const tmpLayoutFile = path.join(tmpDiskDir, 'layout.json')
+    workerMod.configureWorkerForTest({ disableAutoCollect: true, layoutDiskPath: tmpLayoutFile })
     try {
       const host = mockHost({
         results: {
@@ -95,6 +97,35 @@ describe('Bots Swarm plugin worker', () => {
       assert.deepEqual(saveRes.layout.hiddenChatIds, ['chat-hidden-1'])
       assert.ok(worker.posts.some((p) => p.event === 'swarm.layoutUpdated'))
 
+      // 2b. Verify atomic disk persistence to BOTH canonical layout.json AND workspace .bots-swarm/Bots-Swarm.botswarm
+      const diskLayout = JSON.parse(await fsp.readFile(tmpLayoutFile, 'utf8')) as {
+        positions: Record<string, { x: number; y: number }>
+        updatedAt: number
+      }
+      assert.deepEqual(diskLayout.positions['bot:local:a'], { x: 120, y: 200 })
+      const canvasFileJson = JSON.parse(
+        await fsp.readFile(path.join(tmpWs, '.bots-swarm', 'Bots-Swarm.botswarm'), 'utf8')
+      ) as { positions: Record<string, { x: number; y: number }> }
+      assert.deepEqual(canvasFileJson.positions['bot:local:a'], { x: 120, y: 200 })
+
+      // 2c. Simulate a fresh reload/restart with a brand-new Worker & empty storage -> recovers exact positions from disk!
+      const saveUpdated = (await worker.request('swarm.saveLayout', {
+        layout: {
+          version: 1,
+          updatedAt: diskLayout.updatedAt + 50,
+          positions: { 'bot:local:a': { x: 488, y: 312 } },
+          manualEdges: [],
+          groups: [],
+          nodeDomains: {},
+          nodeColors: {},
+          nodeAvatars: {},
+          expandedHistoryBots: [],
+          expandedChatsBots: [],
+          hiddenChatIds: []
+        }
+      })) as { ok: boolean }
+      assert.equal(saveUpdated.ok, true)
+
       // 3. Preview bilateral edge handshake RPC works with zero side effects
       const preview = (await worker.request('swarm.previewEdgeHandshake', {
         edgeId: 'm1',
@@ -139,9 +170,32 @@ describe('Bots Swarm plugin worker', () => {
 
       assert.deepEqual(worker.refusals, [])
       await worker.deactivate()
+
+      // Remount a completely fresh Worker (fresh memory + fresh storage) and verify disk-persisted positions survive!
+      const freshHost = mockHost({
+        results: {
+          'workspace.readContext': { workspaceId: 'ws-local-1', branch: 'main', displayName: 'demo-repo', terminals: [] },
+          'workspace.list': {
+            workspaces: [{ id: 'ws-local-1', kind: 'worktree', name: 'demo-repo', path: tmpWs, branch: 'main', hostId: 'local' }],
+            truncated: false
+          },
+          'editor.open': { opened: true },
+          'commands.run': { ran: true },
+          'statusBar.update': { ok: true }
+        }
+      })
+      const worker2 = await mountWorker(workerMod, { host: freshHost })
+      // Opening canvas on fresh worker must preserve the newer disk coordinates rather than wiping them!
+      await worker2.command('bots-swarm.openCanvas')
+      const reloadedCanvas = JSON.parse(
+        await fsp.readFile(path.join(tmpWs, '.bots-swarm', 'Bots-Swarm.botswarm'), 'utf8')
+      ) as { positions: Record<string, { x: number; y: number }> }
+      assert.deepEqual(reloadedCanvas.positions['bot:local:a'], { x: 488, y: 312 })
+      await worker2.deactivate()
     } finally {
-      workerMod.configureWorkerForTest({ disableAutoCollect: false })
+      workerMod.configureWorkerForTest({ disableAutoCollect: false, layoutDiskPath: null })
       await fsp.rm(tmpWs, { recursive: true, force: true })
+      await fsp.rm(tmpDiskDir, { recursive: true, force: true })
     }
   })
 })

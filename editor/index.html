@@ -31,7 +31,6 @@
         <button class="orca-btn primary" id="btnNewBot" title="新建 Bot">
           ＋ 新建
         </button>
-        <button class="orca-btn" id="btnAutoLayout" title="按主机分区工整整理排版">整理</button>
         <button class="orca-btn" id="btnFit" title="自适应全图 (⌘0)">适配</button>
         <button class="orca-btn icon-only" id="btnRefresh" title="立即刷新实时状态">↻</button>
         <button class="orca-btn icon-only" id="btnToggleLeftRail" title="展开/收起左侧边栏">◧</button>
@@ -86,9 +85,9 @@
       <div class="orca-chat-modal" id="chatModal" role="dialog" aria-modal="true" aria-label="Bot 对话窗"></div>
     </div>
 
-    <!-- Modal: Quick New Chat (Shortcut N / Mod+N or Right-Click Bot) -->
-    <div class="orca-modal-backdrop" id="quickChatModalBackdrop">
-      <div class="orca-modal orca-quick-chat-modal" id="quickChatModal" role="dialog" aria-modal="true" aria-label="新建聊天"></div>
+    <!-- Modal: Orca Native Agent Picker for New Chat (Shortcut N / Mod+N or Right-Click Bot) -->
+    <div class="orca-modal-backdrop orca-picker-backdrop" id="agentPickerBackdrop">
+      <div class="orca-agent-picker" id="agentPickerModal" role="dialog" aria-modal="true" aria-label="选择智能体新建聊天"></div>
     </div>
 
     <!-- Modal: Delete / Hide Chat Confirmation -->
@@ -127,7 +126,11 @@
     />
 
     <!-- Toast -->
-    <div class="orca-toast" id="toast"></div>
+    <div class="orca-toast" id="toast" role="status" aria-live="polite">
+      <span class="orca-toast-dot" id="toastDot"></span>
+      <span class="orca-toast-msg" id="toastMsg"></span>
+      <button type="button" class="orca-toast-close" id="btnCloseToast" title="关闭提示" aria-label="关闭提示">×</button>
+    </div>
 
     <script type="module" src="./canvas.js"></script>
   </body>

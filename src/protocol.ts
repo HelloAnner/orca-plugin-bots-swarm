@@ -177,11 +177,20 @@ export interface CreateBotChatInput {
   environment?: string
   subject: string
   body: string
+  /** Optional chosen side-chat agent ID (from Orca native Agent Picker) */
+  agent?: string
+  /** Bot's default agent ID, used to decide whether to launch a side-chat agent */
+  botAgent?: string
+  /** Bot's associated worktreeId for `orca agent launch --worktree` */
+  worktreeId?: string
 }
 
 export interface CreateBotChatResult {
   ok: boolean
   chatId?: string
+  agent?: string
+  launchedAsSideChat?: boolean
+  fallbackNotice?: string
   message: string
   cliPreview?: string
 }
@@ -316,6 +325,10 @@ export interface AnswerNeedsYouInput {
 export interface ReadLocalImageInput {
   path: string
   environment?: string
+  /** Optional 0-based chunk index for fetching large images without exceeding IPC message limits */
+  chunkIndex?: number
+  /** Optional chunk size in base64 characters (default 140000, safely under 256 KiB IPC limit) */
+  chunkSize?: number
 }
 
 export interface ReadLocalImageResult {
@@ -323,6 +336,10 @@ export interface ReadLocalImageResult {
   dataUrl?: string
   mime?: string
   sizeBytes?: number
+  chunked?: boolean
+  chunkIndex?: number
+  totalChunks?: number
+  chunkDataBase64?: string
   error?: string
 }
 
@@ -331,10 +348,19 @@ export interface UploadChatAttachmentInput {
   fileName: string
   mimeType?: string
   dataBase64: string
+  /** Optional chunked upload identifier (alphanumeric / _ / -) */
+  uploadId?: string
+  /** Optional 0-based chunk index */
+  chunkIndex?: number
+  /** Optional total chunk count (> 1 activates staged chunked reassembly) */
+  totalChunks?: number
 }
 
 export interface UploadChatAttachmentResult {
   ok: boolean
+  accepted?: boolean
+  chunkIndex?: number
+  totalChunks?: number
   path?: string
   fileName?: string
   sizeBytes?: number
@@ -401,6 +427,10 @@ declare module 'orca' {
       output: SendChatResult
     }
     'swarm.readLocalImage': {
+      input: ReadLocalImageInput
+      output: ReadLocalImageResult
+    }
+    'swarm.readLocalImageChunk': {
       input: ReadLocalImageInput
       output: ReadLocalImageResult
     }

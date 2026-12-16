@@ -1,4 +1,5 @@
 import * as fsp from 'node:fs/promises'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
@@ -19,6 +20,7 @@ import {
   readAgentChatHistory,
   readBotSoulAndMemory,
   readLocalImage,
+  readLocalImageChunk,
   readWorkerChatHistory,
   saveBotSoulOrMemory,
   sendAgentChatMessage,
@@ -65,9 +67,57 @@ let debounceRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let initialRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let workerDisposed = false
 let disableAutoCollectForTest = false
+let layoutDiskPathOverride: string | null = null
 
-export function configureWorkerForTest(options: { disableAutoCollect?: boolean }): void {
-  disableAutoCollectForTest = Boolean(options.disableAutoCollect)
+export function configureWorkerForTest(options: {
+  disableAutoCollect?: boolean
+  layoutDiskPath?: string | null
+}): void {
+  if (typeof options.disableAutoCollect === 'boolean') {
+    disableAutoCollectForTest = options.disableAutoCollect
+  }
+  if (options.layoutDiskPath !== undefined) {
+    layoutDiskPathOverride = options.layoutDiskPath
+  }
+}
+
+function getGlobalLayoutDiskPath(): string {
+  return layoutDiskPathOverride || path.join(os.homedir(), '.orca', 'bots-swarm', 'layout.json')
+}
+
+async function atomicWriteJsonFile(filePath: string, payload: unknown): Promise<void> {
+  const dir = path.dirname(filePath)
+  await fsp.mkdir(dir, { recursive: true })
+  const tmpPath = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
+  const text = `${JSON.stringify(payload, null, 2)}\n`
+  await fsp.writeFile(tmpPath, text, 'utf8')
+  try {
+    await fsp.rename(tmpPath, filePath)
+  } catch {
+    await fsp.writeFile(filePath, text, 'utf8')
+    await fsp.rm(tmpPath, { force: true }).catch(() => {})
+  }
+}
+
+async function readLayoutFromDiskFile(filePath: string): Promise<GlobalLayoutState | null> {
+  try {
+    const raw = await fsp.readFile(filePath, 'utf8')
+    if (!raw.trim()) return null
+    return normalizeLayout(JSON.parse(raw))
+  } catch {
+    return null
+  }
+}
+
+function pickFresherLayout(a: GlobalLayoutState | null, b: GlobalLayoutState | null): GlobalLayoutState {
+  if (!a && !b) return createEmptyLayout()
+  if (!a) return b!
+  if (!b) return a
+  const aPos = Object.keys(a.positions || {}).length
+  const bPos = Object.keys(b.positions || {}).length
+  if (aPos > 0 && bPos === 0) return a
+  if (bPos > 0 && aPos === 0) return b
+  return a.updatedAt >= b.updatedAt ? a : b
 }
 
 function toPlainJson<T>(value: T): T {
@@ -125,6 +175,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   let prewarmInFlight: Promise<void> | null = null
   let leftSidebarCollapsedBySwarm = false
   let lastCanvasWorkspaceId: string | null = null
+  const knownCanvasFilePaths = new Set<string>()
 
   function triggerBackgroundPrewarm(envNames: readonly string[]): void {
     if (workerDisposed || disableAutoCollectForTest || prewarmInFlight) return
@@ -151,19 +202,56 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   async function loadGlobalLayout(): Promise<GlobalLayoutState> {
+    let storageLayout: GlobalLayoutState | null = null
     try {
       const stored = await orca.storage.get(STORAGE_LAYOUT_KEY)
-      currentLayout = normalizeLayout(stored)
+      if (stored && typeof stored === 'object') {
+        storageLayout = normalizeLayout(stored)
+      }
     } catch {
-      currentLayout = createEmptyLayout()
+      storageLayout = null
     }
+
+    const diskLayout = await readLayoutFromDiskFile(getGlobalLayoutDiskPath())
+    let best = pickFresherLayout(storageLayout, diskLayout)
+
+    // Also inspect any already-known canvas .botswarm files on disk
+    for (const canvasPath of knownCanvasFilePaths) {
+      const fileLayout = await readLayoutFromDiskFile(canvasPath)
+      best = pickFresherLayout(best, fileLayout)
+    }
+
+    currentLayout = best
     return currentLayout
   }
 
   async function persistGlobalLayout(next: GlobalLayoutState): Promise<GlobalLayoutState> {
-    const normalized = toPlainJson(normalizeLayout({ ...next, updatedAt: Date.now() }))
+    const incomingTs = typeof next?.updatedAt === 'number' && Number.isFinite(next.updatedAt) ? next.updatedAt : 0
+    const stampedTs = Math.max(Date.now(), incomingTs, (currentLayout.updatedAt || 0) + 1)
+    const normalized = toPlainJson(normalizeLayout({ ...next, updatedAt: stampedTs }))
     currentLayout = normalized
-    await orca.storage.set(STORAGE_LAYOUT_KEY, normalized as unknown as Parameters<typeof orca.storage.set>[1])
+
+    const docPayload = {
+      ...normalized,
+      kind: 'orca-bots-swarm-canvas'
+    }
+
+    // 1. Persist to plugin storage:own
+    await orca.storage.set(
+      STORAGE_LAYOUT_KEY,
+      normalized as unknown as Parameters<typeof orca.storage.set>[1]
+    )
+
+    // 2. Atomically persist to canonical host disk file + every opened .botswarm canvas file
+    const diskTargets = new Set<string>([getGlobalLayoutDiskPath(), ...knownCanvasFilePaths])
+    await Promise.all(
+      Array.from(diskTargets).map((targetPath) =>
+        atomicWriteJsonFile(targetPath, docPayload).catch((err) => {
+          orca.log(`persistGlobalLayout disk write failed (${targetPath}): ${String(err)}`)
+        })
+      )
+    )
+
     orca.panels.post('swarm.layoutUpdated', normalized)
     return normalized
   }
@@ -332,16 +420,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         await fsp.mkdir(dirPath, { recursive: true })
         await fsp.writeFile(path.join(dirPath, '.gitignore'), '*\n', 'utf8')
         const canvasFilePath = path.join(dirPath, CANVAS_FILE_NAME)
-        const docPayload = JSON.stringify(
-          {
-            ...currentLayout,
-            kind: 'orca-bots-swarm-canvas',
-            updatedAt: currentLayout.updatedAt || Date.now()
-          },
-          null,
-          2
-        )
-        await fsp.writeFile(canvasFilePath, `${docPayload}\n`, 'utf8')
+        knownCanvasFilePaths.add(canvasFilePath)
+        // If an existing .botswarm file on disk has newer saved coordinates than currentLayout, preserve it!
+        const existingOnDisk = await readLayoutFromDiskFile(canvasFilePath)
+        if (existingOnDisk) {
+          currentLayout = pickFresherLayout(currentLayout, existingOnDisk)
+        }
+        const docPayload = {
+          ...currentLayout,
+          kind: 'orca-bots-swarm-canvas',
+          updatedAt: currentLayout.updatedAt || Date.now()
+        }
+        await atomicWriteJsonFile(canvasFilePath, docPayload)
       }
 
       // If currently viewing a different workspace (e.g. a remote Bot chat), focus the host workspace first
@@ -607,6 +697,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }),
     orca.panels.handle('swarm.readLocalImage', async (input) => {
       return toPlainJson(await readLocalImage(input))
+    }),
+    orca.panels.handle('swarm.readLocalImageChunk', async (input) => {
+      return toPlainJson(await readLocalImageChunk(input))
     }),
     orca.panels.handle('swarm.uploadChatAttachment', async (input) => {
       return toPlainJson(await uploadChatAttachment(input))

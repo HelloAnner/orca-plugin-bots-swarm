@@ -78,6 +78,7 @@ declare module 'node:fs/promises' {
   export function stat(path: string): Promise<Stats>
   export function open(path: string, flags?: string): Promise<FileHandle>
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
+  export function rename(oldPath: string, newPath: string): Promise<void>
   export function mkdtemp(prefix: string): Promise<string>
 }
 

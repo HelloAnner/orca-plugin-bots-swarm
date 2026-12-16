@@ -144,6 +144,28 @@ describe('markdown renderer & system noise folding', () => {
     assert.ok(html.includes('data-local-img-path="/tmp/uncached.png"'))
   })
 
+  test('renders ::orca-visual directives, item:N chips, and conversation: chips without exposing raw braces or brackets', () => {
+    const md = [
+      '已闭环 [Bots Swarm v6：删去冗余 Home](item:20) 与 [动态区域](item:21)，详见 [历史讨论](conversation:d2b8b60e-d28a)。',
+      '',
+      '::orca-visual{file="v6-review-gallery.html" title="Bots Swarm v6 实机验收总览"}',
+      '',
+      '行内预览 ::orca-visual{file="chart.html" title="性能对比图"} 完成。'
+    ].join('\n')
+
+    const html = renderMarkdown(md)
+    assert.ok(!html.includes('::orca-visual{'))
+    assert.ok(!html.includes('(item:20)'))
+    assert.ok(!html.includes('(conversation:'))
+    assert.ok(html.includes('class="orca-md-item-chip"'))
+    assert.ok(html.includes('#20'))
+    assert.ok(html.includes('#21'))
+    assert.ok(html.includes('class="orca-md-conv-chip"'))
+    assert.ok(html.includes('class="orca-md-visual-chip"'))
+    assert.ok(html.includes('Bots Swarm v6 实机验收总览'))
+    assert.ok(html.includes('性能对比图'))
+  })
+
   test('formatElapsedDuration formats seconds, minutes, and hours identically to Orca', () => {
     assert.equal(formatElapsedDuration(0), '0s')
     assert.equal(formatElapsedDuration(8400), '8s')

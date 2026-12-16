@@ -67,6 +67,19 @@ function renderDirectImageCard(src, altLabel = '') {
   return `<figure class="orca-md-img-card"><img class="orca-md-img" src="${safeSrc}" alt="${safeAlt}" loading="lazy" data-lightbox-src="${safeSrc}" data-lightbox-cap="${safeAlt}" />${caption ? `<figcaption class="orca-md-img-cap">${safeAlt}</figcaption>` : ''}</figure>`
 }
 
+function renderOrcaVisualChip(attrStr) {
+  const attrs = {}
+  const re = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+  let m
+  while ((m = re.exec(String(attrStr || ''))) !== null) {
+    attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? ''
+  }
+  const title = (attrs.title || attrs.file || '可视化总览').trim()
+  const file = (attrs.file || '').trim()
+  const titleAttr = file ? ` title="${escapeHtml(file)}"` : ''
+  return `<div class="orca-md-visual-chip"${titleAttr}><span class="orca-md-visual-ico" aria-hidden="true">📊</span><span class="orca-md-visual-label">可视化总览</span><span class="orca-md-visual-sep">·</span><span class="orca-md-visual-title">${escapeHtml(title)}</span></div>`
+}
+
 /**
  * @param {string} rawText
  * @param {{ resolveLocalImage?: (absPath: string) => string | null } | null} [options]
@@ -81,9 +94,14 @@ export function formatInline(rawText, options = undefined) {
     return `@@ICODE_${idx}@@`
   })
 
-  // 2. Extract Markdown images `![alt](src)` and Swarm attachment tags BEFORE links
+  // 2. Extract Orca inline visuals, Markdown images `![alt](src)` and Swarm attachment tags BEFORE links
   const mediaTokens = []
   const withMediaTokens = withCodeTokens
+    .replace(/::orca-visual\{([^}\n]+)\}/g, (_m, attrStr) => {
+      const idx = mediaTokens.length
+      mediaTokens.push(renderOrcaVisualChip(attrStr))
+      return `@@IMEDIA_${idx}@@`
+    })
     .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt, rawHref) => {
       const idx = mediaTokens.length
       const localPath = extractLocalImagePath(rawHref)
@@ -128,8 +146,18 @@ export function formatInline(rawText, options = undefined) {
     (_m, label, href) => {
       const idx = linkTokens.length
       const safeLabel = formatEmphasis(escapeHtml(label))
+      const itemMatch = href.match(/^item:(\d+)$/i)
+      const convMatch = href.match(/^conversation:([a-zA-Z0-9._:/-]+)$/i)
       const localImg = extractLocalImagePath(href)
-      if (localImg) {
+      if (itemMatch) {
+        linkTokens.push(
+          `<span class="orca-md-item-chip" data-orca-item="${escapeHtml(itemMatch[1])}"><span class="orca-md-item-num">#${escapeHtml(itemMatch[1])}</span><span class="orca-md-item-sep">·</span><span class="orca-md-item-label">${safeLabel}</span></span>`
+        )
+      } else if (convMatch) {
+        linkTokens.push(
+          `<span class="orca-md-conv-chip" title="${escapeHtml(href)}"><span class="orca-md-conv-ico" aria-hidden="true">💬</span><span>${safeLabel}</span></span>`
+        )
+      } else if (localImg) {
         linkTokens.push(renderLocalImageCard(localImg, label, options))
       } else if (isSafeExternalUrl(href)) {
         linkTokens.push(
@@ -401,6 +429,14 @@ export function renderMarkdown(rawText, options = undefined) {
       continue
     }
 
+    // Orca inline visual block directive: ::orca-visual{file="..." title="..."}
+    const visualBlockMatch = trimmed.match(/^::orca-visual\{([^}\n]+)\}$/)
+    if (visualBlockMatch) {
+      out.push(renderOrcaVisualChip(visualBlockMatch[1]))
+      i++
+      continue
+    }
+
     // Standalone local image path line (e.g. `/tmp/v5-1.png` or `file:///tmp/v5-1.png`)
     const standaloneImg = !trimmed.includes(' ') ? extractLocalImagePath(trimmed) : null
     if (standaloneImg) {
@@ -419,6 +455,7 @@ export function renderMarkdown(rawText, options = undefined) {
         /^(`{3,}|~{3,})/.test(ct) ||
         /^#{1,4}\s+/.test(ct) ||
         /^(-{3,}|\*{3,}|_{3,})$/.test(ct) ||
+        /^::orca-visual\{[^}\n]+\}$/.test(ct) ||
         ct.startsWith('>') ||
         parseListLine(cur) ||
         (ct.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1]))

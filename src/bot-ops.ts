@@ -745,6 +745,28 @@ export async function createBotViaOfficialCli(
   }
 }
 
+function extractLaunchedChatId(data: Record<string, unknown>): string | undefined {
+  const tryObj = (obj: unknown): string | undefined => {
+    if (!obj || typeof obj !== 'object') return undefined
+    const rec = obj as Record<string, unknown>
+    for (const k of ['orcaSessionId', 'chatId', 'sessionId']) {
+      if (typeof rec[k] === 'string' && rec[k].trim()) return rec[k].trim()
+    }
+    return undefined
+  }
+  return (
+    tryObj(data) ||
+    tryObj(data.outcome) ||
+    tryObj(data.chat) ||
+    tryObj(data.session) ||
+    tryObj(data.agent) ||
+    tryObj(data.terminal) ||
+    (data.chat && typeof data.chat === 'object' && typeof (data.chat as Record<string, unknown>).id === 'string'
+      ? ((data.chat as Record<string, unknown>).id as string)
+      : undefined)
+  )
+}
+
 export async function createBotChat(
   input: CreateBotChatInput,
   runner: OrcaCliRunner = runOrcaJson
@@ -763,12 +785,58 @@ export async function createBotChat(
       ? `${firstLine.slice(0, 29)}…`
       : firstLine
 
-  const args = ['orchestration', 'send']
   const isRemote = Boolean(input.environment && input.environment !== 'local')
-  if (isRemote) {
-    if (!SAFE_SELECTOR_RE.test(input.environment!)) {
-      return { ok: false, message: '无效的环境标识符' }
+  if (isRemote && !SAFE_SELECTOR_RE.test(input.environment!)) {
+    return { ok: false, message: '无效的环境标识符' }
+  }
+
+  // If the user explicitly chose a different agent via the native Agent Picker and the Bot has a worktreeId,
+  // launch a true side-chat agent via `orca agent launch --agent <id> --worktree <wt> --surface chat --prompt <body>`.
+  const chosenAgent = (input.agent || '').trim()
+  const defaultBotAgent = (input.botAgent || '').trim()
+  const worktreeId = (input.worktreeId || '').trim()
+  let fallbackNotice: string | undefined
+
+  if (
+    chosenAgent &&
+    SAFE_AGENT_ID_RE.test(chosenAgent) &&
+    defaultBotAgent &&
+    chosenAgent.toLowerCase() !== defaultBotAgent.toLowerCase() &&
+    worktreeId
+  ) {
+    const launchArgs = [
+      'agent',
+      'launch',
+      '--agent',
+      chosenAgent,
+      '--worktree',
+      worktreeId,
+      '--surface',
+      'chat',
+      '--prompt',
+      body
+    ]
+    if (isRemote) {
+      launchArgs.push('--environment', input.environment!)
     }
+    const launchPreview = `orca ${launchArgs.map(shellQuotePreview).join(' ')}`
+    const launchRes = await runner<Record<string, unknown>>(launchArgs, 15_000)
+    if (launchRes.ok) {
+      const launchedId = extractLaunchedChatId(launchRes.data ?? {})
+      return {
+        ok: true,
+        ...(launchedId ? { chatId: launchedId } : {}),
+        agent: chosenAgent,
+        launchedAsSideChat: true,
+        message: `已为「${botName}」启动 ${chosenAgent} 支线聊天`,
+        cliPreview: launchPreview
+      }
+    }
+    fallbackNotice = `未能直接以 ${chosenAgent} 支线打开（${launchRes.error}），已回退到 Bot 默认智能体创建新聊天`
+  }
+
+  const args = ['orchestration', 'send']
+  if (isRemote) {
     args.push('--on', input.environment!)
   }
   args.push(
@@ -791,13 +859,7 @@ export async function createBotChat(
   }
 
   const d = res.data ?? {}
-  let chatId: string | undefined =
-    (typeof d.chatId === 'string' && d.chatId) ||
-    (typeof d.orcaSessionId === 'string' && d.orcaSessionId) ||
-    (typeof d.sessionId === 'string' && d.sessionId) ||
-    (d.chat && typeof d.chat === 'object' && typeof (d.chat as Record<string, unknown>).id === 'string'
-      ? ((d.chat as Record<string, unknown>).id as string)
-      : undefined)
+  let chatId: string | undefined = extractLaunchedChatId(d)
 
   // If send receipt did not return the new chatId directly, look up the bot's chats list to find it
   if (!chatId) {
@@ -817,7 +879,9 @@ export async function createBotChat(
   return {
     ok: true,
     ...(chatId ? { chatId } : {}),
-    message: `已为「${botName}」创建新聊天：${subject}`,
+    ...(defaultBotAgent ? { agent: defaultBotAgent } : {}),
+    ...(fallbackNotice ? { fallbackNotice } : {}),
+    message: fallbackNotice || `已为「${botName}」创建新聊天：${subject}`,
     cliPreview
   }
 }
@@ -1766,6 +1830,43 @@ const ALLOWED_ATTACHMENT_EXTS = new Set<string>([
 
 const MAX_READ_IMAGE_BYTES = 5 * 1024 * 1024 // 5 MiB
 const MAX_UPLOAD_ATTACHMENT_BYTES = 8 * 1024 * 1024 // 8 MiB
+const SAFE_UPLOAD_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/
+const MAX_UPLOAD_CHUNKS = 200
+const DEFAULT_IMAGE_READ_CHUNK_CHARS = 140 * 1024 // ~140 KB base64 -> well under 256 KiB IPC frame limit
+const MAX_SINGLE_IMAGE_RESPONSE_CHARS = 160 * 1024 // ~120 KB raw image returns in 1 shot; larger images auto-chunk
+const IMAGE_CHUNK_CACHE_TTL_MS = 60_000
+const IMAGE_CHUNK_CACHE_MAX_ENTRIES = 12
+
+interface CachedImageEntry {
+  mime: string
+  sizeBytes: number
+  base64: string
+  expiresAt: number
+}
+
+const imageReadChunkCache = new Map<string, CachedImageEntry>()
+
+export function resetImageChunkCache(): void {
+  imageReadChunkCache.clear()
+}
+
+function getCachedImageEntry(cacheKey: string): CachedImageEntry | null {
+  const hit = imageReadChunkCache.get(cacheKey)
+  if (!hit) return null
+  if (hit.expiresAt <= Date.now()) {
+    imageReadChunkCache.delete(cacheKey)
+    return null
+  }
+  return hit
+}
+
+function setCachedImageEntry(cacheKey: string, entry: Omit<CachedImageEntry, 'expiresAt'>): void {
+  if (imageReadChunkCache.size >= IMAGE_CHUNK_CACHE_MAX_ENTRIES) {
+    const oldestKey = imageReadChunkCache.keys().next().value
+    if (oldestKey) imageReadChunkCache.delete(oldestKey)
+  }
+  imageReadChunkCache.set(cacheKey, { ...entry, expiresAt: Date.now() + IMAGE_CHUNK_CACHE_TTL_MS })
+}
 
 export type RemoteImageReader = (
   env: string,
@@ -1954,38 +2055,94 @@ export async function readLocalImage(
   if (!check.ok) return { ok: false, error: check.error }
 
   const env = (input.environment || 'local').trim()
-  if (env !== 'local') {
-    if (!SAFE_SELECTOR_RE.test(env)) {
-      return { ok: false, error: '无效的远端主机名' }
+  if (env !== 'local' && !SAFE_SELECTOR_RE.test(env)) {
+    return { ok: false, error: '无效的远端主机名' }
+  }
+
+  const requestedChunkIdx =
+    typeof input.chunkIndex === 'number' && Number.isInteger(input.chunkIndex) && input.chunkIndex >= 0
+      ? input.chunkIndex
+      : null
+  const chunkChars = Math.min(
+    MAX_SINGLE_IMAGE_RESPONSE_CHARS,
+    Math.max(16 * 1024, Math.floor(Number(input.chunkSize) || DEFAULT_IMAGE_READ_CHUNK_CHARS))
+  )
+  const cacheKey = `${env}::${check.absPath}`
+
+  let loaded = requestedChunkIdx !== null ? getCachedImageEntry(cacheKey) : null
+  if (!loaded) {
+    if (env !== 'local') {
+      const remoteRes = await remoteReader(env, check.absPath, MAX_READ_IMAGE_BYTES)
+      if (!remoteRes.ok) return { ok: false, error: remoteRes.error }
+      const b = Buffer.from(remoteRes.data)
+      loaded = {
+        mime: check.mime,
+        sizeBytes: b.length,
+        base64: b.toString('base64'),
+        expiresAt: Date.now() + IMAGE_CHUNK_CACHE_TTL_MS
+      }
+    } else {
+      try {
+        const st = await fsp.stat(check.absPath)
+        if (!st.isFile()) return { ok: false, error: '目标路径不是常规文件' }
+        if (st.size > MAX_READ_IMAGE_BYTES) {
+          return { ok: false, error: `图片超过 5 MiB 限制 (${Math.round(st.size / 1024)} KB)` }
+        }
+        const rawBuf = await fsp.readFile(check.absPath)
+        const b = Buffer.from(rawBuf)
+        loaded = {
+          mime: check.mime,
+          sizeBytes: b.length,
+          base64: b.toString('base64'),
+          expiresAt: Date.now() + IMAGE_CHUNK_CACHE_TTL_MS
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
     }
-    const remoteRes = await remoteReader(env, check.absPath, MAX_READ_IMAGE_BYTES)
-    if (!remoteRes.ok) return { ok: false, error: remoteRes.error }
-    const b = Buffer.from(remoteRes.data)
-    return {
-      ok: true,
-      mime: check.mime,
-      sizeBytes: b.length,
-      dataUrl: `data:${check.mime};base64,${b.toString('base64')}`
+
+    if (loaded.base64.length > MAX_SINGLE_IMAGE_RESPONSE_CHARS || requestedChunkIdx !== null) {
+      setCachedImageEntry(cacheKey, {
+        mime: loaded.mime,
+        sizeBytes: loaded.sizeBytes,
+        base64: loaded.base64
+      })
     }
   }
 
-  try {
-    const st = await fsp.stat(check.absPath)
-    if (!st.isFile()) return { ok: false, error: '目标路径不是常规文件' }
-    if (st.size > MAX_READ_IMAGE_BYTES) {
-      return { ok: false, error: `图片超过 5 MiB 限制 (${Math.round(st.size / 1024)} KB)` }
+  // Return chunked slice when caller explicitly requests a chunk OR when image exceeds single IPC response threshold
+  if (requestedChunkIdx !== null || loaded.base64.length > MAX_SINGLE_IMAGE_RESPONSE_CHARS) {
+    const idx = requestedChunkIdx ?? 0
+    const totalChunks = Math.max(1, Math.ceil(loaded.base64.length / chunkChars))
+    if (idx >= totalChunks) {
+      return { ok: false, error: `图片分片索引越界 (${idx}/${totalChunks})` }
     }
-    const rawBuf = await fsp.readFile(check.absPath)
-    const b = Buffer.from(rawBuf)
+    const start = idx * chunkChars
+    const end = Math.min(loaded.base64.length, start + chunkChars)
     return {
       ok: true,
-      mime: check.mime,
-      sizeBytes: b.length,
-      dataUrl: `data:${check.mime};base64,${b.toString('base64')}`
+      mime: loaded.mime,
+      sizeBytes: loaded.sizeBytes,
+      chunked: true,
+      chunkIndex: idx,
+      totalChunks,
+      chunkDataBase64: loaded.base64.slice(start, end)
     }
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
+
+  return {
+    ok: true,
+    mime: loaded.mime,
+    sizeBytes: loaded.sizeBytes,
+    dataUrl: `data:${loaded.mime};base64,${loaded.base64}`
+  }
+}
+
+export async function readLocalImageChunk(
+  input: ReadLocalImageInput,
+  remoteReader: RemoteImageReader = defaultRemoteImageReader
+): Promise<ReadLocalImageResult> {
+  return await readLocalImage({ ...input, chunkIndex: input.chunkIndex ?? 0 }, remoteReader)
 }
 
 function sanitizeAttachmentFileName(rawName: string): { ok: true; stampedName: string; isImage: boolean } | { ok: false; error: string } {
@@ -2004,7 +2161,7 @@ function sanitizeAttachmentFileName(rawName: string): { ok: true; stampedName: s
 const defaultRemoteAttachmentWriter: RemoteAttachmentWriter = async (env, stampedFileName, data) => {
   const script = buildRemoteAttachmentWriterScript(stampedFileName, data)
   const res = await runRemotePythonScript(env, script, {
-    timeoutMs: 20_000,
+    timeoutMs: 30_000,
     maxStdoutChars: 65_536
   })
   if (res.timedOut) return { ok: false, error: '上传附件到远端超时' }
@@ -2019,38 +2176,31 @@ const defaultRemoteAttachmentWriter: RemoteAttachmentWriter = async (env, stampe
   }
 }
 
-export async function uploadChatAttachment(
-  input: UploadChatAttachmentInput,
+async function persistAttachmentBuffer(
+  env: string,
+  stampedName: string,
+  isImage: boolean,
+  buf: Uint8Array,
   options?: { localUploadsDir?: string; remoteWriter?: RemoteAttachmentWriter }
 ): Promise<UploadChatAttachmentResult> {
-  const nameCheck = sanitizeAttachmentFileName(input.fileName)
-  if (!nameCheck.ok) return { ok: false, error: nameCheck.error }
-
-  const rawB64 = String(input.dataBase64 || '')
-    .trim()
-    .replace(/^data:[^;]+;base64,/i, '')
-  if (!rawB64) return { ok: false, error: '附件内容为空' }
-
-  const buf = Buffer.from(rawB64, 'base64')
   if (buf.length === 0) return { ok: false, error: '附件解码内容为空' }
   if (buf.length > MAX_UPLOAD_ATTACHMENT_BYTES) {
     return { ok: false, error: `附件超过 8 MiB 上限 (${Math.round(buf.length / 1024)} KB)` }
   }
 
-  const env = (input.environment || 'local').trim()
   if (env !== 'local') {
     if (!SAFE_SELECTOR_RE.test(env)) {
       return { ok: false, error: '无效的远端主机名' }
     }
     const writer = options?.remoteWriter ?? defaultRemoteAttachmentWriter
-    const remoteRes = await writer(env, nameCheck.stampedName, buf)
+    const remoteRes = await writer(env, stampedName, buf)
     if (!remoteRes.ok) return { ok: false, error: remoteRes.error }
     return {
       ok: true,
       path: remoteRes.path,
-      fileName: nameCheck.stampedName,
+      fileName: stampedName,
       sizeBytes: buf.length,
-      isImage: nameCheck.isImage
+      isImage
     }
   }
 
@@ -2058,16 +2208,102 @@ export async function uploadChatAttachment(
     const destDir =
       options?.localUploadsDir ?? path.join(os.homedir(), '.orca', 'chat-scratch', 'swarm-uploads')
     await fsp.mkdir(destDir, { recursive: true })
-    const destPath = path.join(destDir, nameCheck.stampedName)
+    const destPath = path.join(destDir, stampedName)
     await fsp.writeFile(destPath, buf)
     return {
       ok: true,
       path: destPath,
-      fileName: nameCheck.stampedName,
+      fileName: stampedName,
       sizeBytes: buf.length,
-      isImage: nameCheck.isImage
+      isImage
     }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export async function uploadChatAttachment(
+  input: UploadChatAttachmentInput,
+  options?: { localUploadsDir?: string; chunksBaseDir?: string; remoteWriter?: RemoteAttachmentWriter }
+): Promise<UploadChatAttachmentResult> {
+  const nameCheck = sanitizeAttachmentFileName(input.fileName)
+  if (!nameCheck.ok) return { ok: false, error: nameCheck.error }
+
+  const env = (input.environment || 'local').trim()
+  if (env !== 'local' && !SAFE_SELECTOR_RE.test(env)) {
+    return { ok: false, error: '无效的远端主机名' }
+  }
+
+  const rawB64 = String(input.dataBase64 || '')
+    .trim()
+    .replace(/^data:[^;]+;base64,/i, '')
+    .replace(/\s+/g, '')
+  if (!rawB64) return { ok: false, error: '附件内容为空' }
+
+  const totalChunksRaw = input.totalChunks
+  const isChunked = typeof totalChunksRaw === 'number' && totalChunksRaw > 1
+
+  // Single-shot upload path (zero extra disk overhead for small attachments)
+  if (!isChunked) {
+    const buf = Buffer.from(rawB64, 'base64')
+    return await persistAttachmentBuffer(env, nameCheck.stampedName, nameCheck.isImage, buf, options)
+  }
+
+  // Multi-chunk staged upload path (keeps every IPC payload safely < 105 KB)
+  const totalChunks = Math.floor(totalChunksRaw)
+  if (!Number.isInteger(totalChunksRaw) || totalChunks < 2 || totalChunks > MAX_UPLOAD_CHUNKS) {
+    return { ok: false, error: `无效的分片总数：${String(totalChunksRaw)}` }
+  }
+  const chunkIndex = input.chunkIndex
+  if (typeof chunkIndex !== 'number' || !Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= totalChunks) {
+    return { ok: false, error: `无效的分片序号：${String(chunkIndex)}` }
+  }
+  const uploadId = String(input.uploadId || '').trim()
+  if (!SAFE_UPLOAD_ID_RE.test(uploadId)) {
+    return { ok: false, error: '无效的分片上传标识 uploadId' }
+  }
+
+  const chunksRoot = options?.chunksBaseDir ?? path.join(os.tmpdir(), 'bots-swarm-chunks')
+  const stagingDir = path.join(chunksRoot, uploadId)
+  const chunkFile = (idx: number) => path.join(stagingDir, `chunk-${String(idx).padStart(4, '0')}.b64`)
+
+  try {
+    await fsp.mkdir(stagingDir, { recursive: true })
+    await fsp.writeFile(chunkFile(chunkIndex), rawB64, 'utf8')
+  } catch (err) {
+    return { ok: false, error: `暂存分片 #${chunkIndex} 失败：${err instanceof Error ? err.message : String(err)}` }
+  }
+
+  if (chunkIndex < totalChunks - 1) {
+    return {
+      ok: true,
+      accepted: true,
+      chunkIndex,
+      totalChunks
+    }
+  }
+
+  // Final chunk arrived: verify all 0..totalChunks-1 chunks, reassemble, persist, and clean temp dir
+  try {
+    const maxB64Chars = Math.ceil((MAX_UPLOAD_ATTACHMENT_BYTES * 4) / 3) + 1024
+    const parts: string[] = []
+    let totalChars = 0
+    for (let i = 0; i < totalChunks; i++) {
+      let part = ''
+      try {
+        part = await fsp.readFile(chunkFile(i), 'utf8')
+      } catch {
+        return { ok: false, error: `分片上传不完整：缺少分片 #${i}/${totalChunks}` }
+      }
+      totalChars += part.length
+      if (totalChars > maxB64Chars) {
+        return { ok: false, error: `附件超过 8 MiB 上限` }
+      }
+      parts.push(part)
+    }
+    const buf = Buffer.from(parts.join(''), 'base64')
+    return await persistAttachmentBuffer(env, nameCheck.stampedName, nameCheck.isImage, buf, options)
+  } finally {
+    await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {})
   }
 }

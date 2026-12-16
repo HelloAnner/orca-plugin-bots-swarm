@@ -24,9 +24,11 @@ import {
   readAgentChatHistory,
   readBotSoulAndMemory,
   readLocalImage,
+  readLocalImageChunk,
   readWorkerChatHistory,
   resetAllOpsCaches,
   resetComputerUseCache,
+  resetImageChunkCache,
   saveBotSoulOrMemory,
   sendWorkerMessage,
   stopActiveSession,
@@ -787,5 +789,180 @@ describe('bot-ops: bilateral handshake, bot CRUD, chat, and computer-use fallbac
     const stopC = await stopActiveSession({ kind: 'chat', chatId: 'chat-9', environment: 'local' }, stopRunner)
     assert.equal(stopC.ok, true)
     assert.ok(stopCalls[1].includes('--now'))
+  })
+
+  test('uploadChatAttachment reassembles multi-chunk (>600 KB PNG) uploads byte-for-byte on local and remote 1002 and cleans staging dir', async () => {
+    const tmpUploadDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bots-swarm-chunk-up-'))
+    const tmpChunksDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bots-swarm-chunk-stage-'))
+    const rawPng = new Uint8Array(640 * 1024) // 640 KB real binary payload -> ~874 KB base64 (> 256 KiB IPC limit)
+    rawPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+    for (let i = 8; i < rawPng.length; i++) rawPng[i] = (i * 17 + 13) & 0xff
+    const fullB64 = Buffer.from(rawPng).toString('base64')
+    const chunkLen = 96 * 1024
+    const totalChunks = Math.ceil(fullB64.length / chunkLen)
+    assert.ok(totalChunks >= 9)
+
+    try {
+      // 1. Local chunked upload
+      let finalLocal: Awaited<ReturnType<typeof uploadChatAttachment>> | null = null
+      for (let i = 0; i < totalChunks; i++) {
+        const slice = fullB64.slice(i * chunkLen, (i + 1) * chunkLen)
+        const res = await uploadChatAttachment(
+          {
+            environment: 'local',
+            fileName: 'big-screenshot.png',
+            mimeType: 'image/png',
+            dataBase64: slice,
+            uploadId: 'up_test_local_640k',
+            chunkIndex: i,
+            totalChunks
+          },
+          { localUploadsDir: tmpUploadDir, chunksBaseDir: tmpChunksDir }
+        )
+        assert.equal(res.ok, true)
+        if (i < totalChunks - 1) {
+          assert.equal(res.accepted, true)
+          assert.equal(res.path, undefined)
+        } else {
+          finalLocal = res
+        }
+      }
+      assert.ok(finalLocal?.path)
+      assert.equal(finalLocal?.sizeBytes, rawPng.length)
+      const diskBytes = await fsp.readFile(finalLocal!.path!)
+      assert.equal(diskBytes.length, rawPng.length)
+      assert.equal(diskBytes[0], 0x89)
+      assert.equal(diskBytes[123456], rawPng[123456])
+      assert.equal(diskBytes[rawPng.length - 1], rawPng[rawPng.length - 1])
+
+      // Verify temp staging dir was cleaned up
+      const leftover = await fsp.readdir(tmpChunksDir)
+      assert.equal(leftover.length, 0)
+
+      // 2. Remote 1002 chunked upload
+      let remoteWrittenLen = 0
+      let remoteFirstByte = 0
+      let finalRemote: Awaited<ReturnType<typeof uploadChatAttachment>> | null = null
+      for (let i = 0; i < totalChunks; i++) {
+        const slice = fullB64.slice(i * chunkLen, (i + 1) * chunkLen)
+        const res = await uploadChatAttachment(
+          {
+            environment: '1002',
+            fileName: 'remote-big.png',
+            mimeType: 'image/png',
+            dataBase64: slice,
+            uploadId: 'up_test_1002_640k',
+            chunkIndex: i,
+            totalChunks
+          },
+          {
+            chunksBaseDir: tmpChunksDir,
+            remoteWriter: async (env, stampedName, data) => {
+              remoteWrittenLen = data.length
+              remoteFirstByte = data[0]
+              return { ok: true, path: `/remote/${env}/${stampedName}` }
+            }
+          }
+        )
+        assert.equal(res.ok, true)
+        if (i === totalChunks - 1) finalRemote = res
+      }
+      assert.equal(remoteWrittenLen, rawPng.length)
+      assert.equal(remoteFirstByte, 0x89)
+      assert.ok(finalRemote?.path?.startsWith('/remote/1002/'))
+
+      // 3. Large image chunked read (readLocalImage + readLocalImageChunk) reassembles byte-for-byte
+      resetImageChunkCache()
+      const firstRead = await readLocalImage({ path: finalLocal!.path!, environment: 'local' })
+      assert.equal(firstRead.ok, true)
+      assert.equal(firstRead.chunked, true)
+      assert.ok((firstRead.totalChunks ?? 0) >= 5)
+      assert.ok((firstRead.chunkDataBase64?.length ?? 0) <= 160 * 1024)
+      const assembledChunks = [firstRead.chunkDataBase64!]
+      for (let c = 1; c < firstRead.totalChunks!; c++) {
+        const nextChunk = await readLocalImageChunk({ path: finalLocal!.path!, environment: 'local', chunkIndex: c })
+        assert.equal(nextChunk.ok, true)
+        assert.ok((nextChunk.chunkDataBase64?.length ?? 0) <= 160 * 1024)
+        assembledChunks.push(nextChunk.chunkDataBase64!)
+      }
+      const decodedRead = Buffer.from(assembledChunks.join(''), 'base64')
+      assert.equal(decodedRead.length, rawPng.length)
+      assert.equal(decodedRead[500000], rawPng[500000])
+    } finally {
+      resetImageChunkCache()
+      await fsp.rm(tmpUploadDir, { recursive: true, force: true })
+      await fsp.rm(tmpChunksDir, { recursive: true, force: true })
+    }
+  })
+
+  test('createBotChat launches chosen side-chat agent via orca agent launch and gracefully falls back on refusal', async () => {
+    const calls: string[][] = []
+    const launchRunner: OrcaCliRunner = async (args) => {
+      calls.push([...args])
+      if (args[0] === 'agent' && args[1] === 'launch') {
+        return { ok: true, data: { orcaSessionId: 'side-codex-1' } as never }
+      }
+      return { ok: false, error: 'unexpected' }
+    }
+
+    const sideRes = await createBotChat(
+      {
+        botName: 'breakthrough',
+        environment: '1002',
+        subject: '',
+        body: '用 Codex 检查一下并发逻辑',
+        agent: 'codex',
+        botAgent: 'antigravity',
+        worktreeId: 'folder:bt-home'
+      },
+      launchRunner
+    )
+    assert.equal(sideRes.ok, true)
+    assert.equal(sideRes.chatId, 'side-codex-1')
+    assert.equal(sideRes.launchedAsSideChat, true)
+    assert.deepEqual(calls[0], [
+      'agent',
+      'launch',
+      '--agent',
+      'codex',
+      '--worktree',
+      'folder:bt-home',
+      '--surface',
+      'chat',
+      '--prompt',
+      '用 Codex 检查一下并发逻辑',
+      '--environment',
+      '1002'
+    ])
+
+    // Fallback to orchestration send --chat new when agent launch fails
+    const fbCalls: string[][] = []
+    const fallbackRunner: OrcaCliRunner = async (args) => {
+      fbCalls.push([...args])
+      if (args[0] === 'agent' && args[1] === 'launch') {
+        return { ok: false, error: 'chat surface unsupported' }
+      }
+      if (args[0] === 'orchestration' && args[1] === 'send') {
+        return { ok: true, data: { chatId: 'fallback-chat-9' } as never }
+      }
+      return { ok: false, error: 'unexpected' }
+    }
+    const fbRes = await createBotChat(
+      {
+        botName: 'breakthrough',
+        environment: 'local',
+        subject: '',
+        body: '回退测试',
+        agent: 'grok',
+        botAgent: 'antigravity',
+        worktreeId: 'folder:bt-home'
+      },
+      fallbackRunner
+    )
+    assert.equal(fbRes.ok, true)
+    assert.equal(fbRes.chatId, 'fallback-chat-9')
+    assert.ok(fbRes.fallbackNotice?.includes('grok'))
+    assert.equal(fbCalls[0][0], 'agent')
+    assert.equal(fbCalls[1][0], 'orchestration')
   })
 })

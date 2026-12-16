@@ -619,15 +619,20 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
     const agentBySession = new Map<string, RawAgentListEntry>()
     const worktreeAgentBySession = new Map<string, RawWorktreeAgent>()
     let homeWorktree: RawWorktreeEntry | null = null
+    let fallbackBotWorktree: RawWorktreeEntry | null = null
 
     if (bundle) {
       for (const a of bundle.agents) {
         if (a.orcaSessionId) agentBySession.set(a.orcaSessionId, a)
       }
       for (const wt of bundle.worktrees) {
-        if (wt.botHome && wt.bot === rawBot.name) {
-          homeWorktree = wt
-          botHomeWorktreeIds.add(`${env}::${wt.worktreeId}`)
+        if (wt.bot === rawBot.name) {
+          if (wt.botHome) {
+            homeWorktree = wt
+            botHomeWorktreeIds.add(`${env}::${wt.worktreeId}`)
+          } else if (!fallbackBotWorktree) {
+            fallbackBotWorktree = wt
+          }
         }
         for (const a of wt.agents ?? []) {
           if (a.orcaSessionId) worktreeAgentBySession.set(a.orcaSessionId, a)
@@ -805,8 +810,8 @@ export function correlateSwarmSnapshotWithAvatars(input: CorrelateInput): Correl
       avatarDataUri: null,
       specialty: truncate(rawBot.specialty ?? meta?.soulSummary, 100),
       soulPreview: null,
-      worktreeId: homeWorktree?.worktreeId ?? null,
-      path: homeWorktree?.path ?? meta?.dirPath ?? null,
+      worktreeId: homeWorktree?.worktreeId ?? fallbackBotWorktree?.worktreeId ?? null,
+      path: homeWorktree?.path ?? fallbackBotWorktree?.path ?? meta?.dirPath ?? null,
       domain: hostDisplay,
       glow: 'idle',
       statusKind: rawBot.paused ? 'paused' : 'idle',

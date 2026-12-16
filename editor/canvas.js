@@ -14,11 +14,11 @@ import {
   getNodeMetrics,
   getVisibleChatsForBot,
   getVisibleWorkersForBot,
-  hasAnyNodeOverlap,
   resolveCollisions
 } from './layout.js'
-import { formatElapsedDuration, renderMarkdown, splitSystemNoise } from './markdown.js'
+import { formatElapsedDuration, renderMarkdown } from './markdown.js'
 import { createDefaultScene, normalizeScene, startDocumentSession } from './sync.js'
+import { normalizeTranscript } from './transcript.js'
 
 const hasOrca = typeof window !== 'undefined' && typeof window.orca !== 'undefined'
 
@@ -78,10 +78,90 @@ const SVG_MONITOR_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="
 const SVG_CHEVRON_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`
 const SVG_CLOSE_ICON = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`
 const SVG_GRID_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/></svg>`
-const SVG_COPY_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="13" height="13" x="9" y="9" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`
+const SVG_COPY_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="13" height="13" x="9" y="9" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`
+const SVG_CHECK_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`
 const SVG_WRENCH_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`
 const SVG_SHIELD_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`
 const SVG_PROGRESS_RING = `<svg width="16" height="16" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-opacity="0.24" stroke-width="2"/><path d="M10 3a7 7 0 0 1 6.5 4.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`
+const SVG_SEARCH_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><path d="m20 20-3.8-3.8"/></svg>`
+const SVG_SETTINGS_ICON = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>`
+
+const FALLBACK_AGENT_CATALOG = [
+  { id: 'antigravity', name: 'Antigravity', isDefault: true },
+  { id: 'claude', name: 'Claude Code', isDefault: false },
+  { id: 'codex', name: 'Codex', isDefault: false },
+  { id: 'grok', name: 'Grok', isDefault: false },
+  { id: 'opencode', name: 'OpenCode', isDefault: false },
+  { id: 'omp', name: 'OMP', isDefault: false },
+  { id: 'pi', name: 'Pi', isDefault: false },
+  { id: 'mimo-code', name: 'MiMo Code', isDefault: false },
+  { id: 'gemini', name: 'Gemini', isDefault: false },
+  { id: 'dsh', name: 'DeepSeek Harness', isDefault: false },
+  { id: 'kimi', name: 'Kimi', isDefault: false }
+]
+
+const AGENT_DISPLAY_NAME_MAP = {
+  antigravity: 'Antigravity',
+  claude: 'Claude Code',
+  'claude-code': 'Claude Code',
+  'claude-agent-teams': 'Claude Agent Teams',
+  codex: 'Codex',
+  grok: 'Grok',
+  opencode: 'OpenCode',
+  omp: 'OMP',
+  pi: 'Pi',
+  'mimo-code': 'MiMo Code',
+  gemini: 'Gemini',
+  dsh: 'DeepSeek Harness',
+  kimi: 'Kimi'
+}
+
+function getAgentDisplayName(agent) {
+  if (!agent) return 'Agent'
+  const id = String(typeof agent === 'string' ? agent : agent.id || '').trim().toLowerCase()
+  const rawName = typeof agent === 'object' && agent.name ? String(agent.name).trim() : ''
+  if (id === 'claude') return 'Claude Code'
+  return AGENT_DISPLAY_NAME_MAP[id] || rawName || id || 'Agent'
+}
+
+function getAgentIconSvg(agentId, size = 16) {
+  const id = String(agentId || '').trim().toLowerCase()
+  const s = size
+  if (id === 'antigravity') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><path d="M12 3.2L4.8 19.2c-.3.7.3 1.4 1 1.1l6.2-2.7 6.2 2.7c.7.3 1.3-.4 1-1.1L12 3.2Z" stroke="#60a5fa" stroke-width="2" stroke-linejoin="round"/><path d="M12 8.2l2.9 6.6-2.9-1.2-2.9 1.2L12 8.2Z" fill="#60a5fa"/></svg>`
+  }
+  if (id === 'claude' || id === 'claude-code' || id === 'claude-agent-teams') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><path d="M12 2.5v19M3.8 7.2l16.4 9.6M20.2 7.2L3.8 16.8" stroke="#d97757" stroke-width="2.1" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="#d97757"/></svg>`
+  }
+  if (id === 'codex') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.8"/><path d="M9 9.5L6.5 12 9 14.5M15 9.5l2.5 2.5-2.5 2.5M13 8.5l-2 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  }
+  if (id === 'grok') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="1.9"/><path d="M6.5 17.5L17.5 6.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>`
+  }
+  if (id === 'opencode') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="3" stroke="#94a3b8" stroke-width="1.8"/><path d="M8 10l2.6 2-2.6 2M12.5 14h3.5" stroke="#94a3b8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  }
+  if (id === 'omp') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><path d="M12 3.5L20 12l-8 8.5L4 12 12 3.5Z" stroke="#a78bfa" stroke-width="1.9" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.3" fill="#a78bfa"/></svg>`
+  }
+  if (id === 'pi') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><path d="M5.5 7.5h13M9.2 7.5v10.5M14.8 7.5v8.2c0 1.4.8 2.2 2 2.2" stroke="#34d399" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  }
+  if (id === 'mimo-code') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><path d="M4.5 17.5v-11l4.5 6 4.5-6v11M16.5 11.5h3v6" stroke="#fb923c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  }
+  if (id === 'gemini') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><path d="M12 2.5C12.8 8 16 11.2 21.5 12 16 12.8 12.8 16 12 21.5 11.2 16 8 12.8 2.5 12 8 11.2 11.2 8 12 2.5Z" fill="#60a5fa"/></svg>`
+  }
+  if (id === 'dsh') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><path d="M4.5 14.5c2-4.8 5.2-7.5 9.2-7.5 2.7 0 4.8 1.5 5.8 3.6-1.5.5-2.6 1.2-3.4 2.2 1.2.4 2.4.3 3.4-.2-.9 3.1-3.9 5.4-7.7 5.4-3.3 0-5.8-1.4-7.3-3.5Z" stroke="#38bdf8" stroke-width="1.9" stroke-linejoin="round"/><circle cx="13.5" cy="11.2" r="1.2" fill="#38bdf8"/></svg>`
+  }
+  if (id === 'kimi') {
+    return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><path d="M7 5v14M7 12.2L15.8 5M11 9.5L17 19" stroke="#f472b6" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  }
+  return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none"><rect x="4" y="6" width="16" height="12" rx="3.5" stroke="currentColor" stroke-width="1.8"/><circle cx="9.5" cy="12" r="1.2" fill="currentColor"/><circle cx="14.5" cy="12" r="1.2" fill="currentColor"/></svg>`
+}
 
 // ===== State =====
 const state = {
@@ -125,7 +205,8 @@ const state = {
   chatModalEntityId: null,
   chatModalReturnView: null, // { view, entityId, chatId } when entering config from chat/worker
   selectedChatId: null,
-  draftChatTitle: '',
+  draftChatAgent: null,
+  draftChatAgentName: null,
   draftChatBody: '',
   chatHistory: null,
   chatLoading: false,
@@ -160,9 +241,11 @@ const state = {
   needsModalBotKey: null,
   needsConfirmPending: null,
 
-  // Quick New Chat Modal (triggered by N / Mod+N or right-click Bot -> 新建聊天)
-  quickChatBotKey: null,
-  quickChatSending: false,
+  // Orca Native Agent Picker for New Chat (triggered by N / Mod+N or right-click Bot -> 新建聊天)
+  agentPickerBotKey: null,
+  agentPickerQuery: '',
+  agentPickerActiveIdx: 0,
+  agentPickerLoading: false,
 
   // Delete / Hide Chat Confirmation Modal
   deleteChatTarget: null, // { botKey, botName, environment, chatId, chatTitle }
@@ -212,11 +295,14 @@ const el = {
   contextMenu: document.getElementById('contextMenu'),
   chatModalBackdrop: document.getElementById('chatModalBackdrop'),
   chatModal: document.getElementById('chatModal'),
-  quickChatModalBackdrop: document.getElementById('quickChatModalBackdrop'),
-  quickChatModal: document.getElementById('quickChatModal'),
+  agentPickerBackdrop: document.getElementById('agentPickerBackdrop'),
+  agentPickerModal: document.getElementById('agentPickerModal'),
   deleteChatModalBackdrop: document.getElementById('deleteChatModalBackdrop'),
   deleteChatModal: document.getElementById('deleteChatModal'),
   toast: document.getElementById('toast'),
+  toastDot: document.getElementById('toastDot'),
+  toastMsg: document.getElementById('toastMsg'),
+  btnCloseToast: document.getElementById('btnCloseToast'),
   emptyState: document.getElementById('emptyState'),
   emptyStateTitle: document.getElementById('emptyStateTitle'),
   emptyStateDesc: document.getElementById('emptyStateDesc'),
@@ -249,12 +335,39 @@ function esc(str) {
 }
 
 let toastTimer = null
-function showToast(msg, ms = 2800) {
-  el.toast.textContent = msg
+function hideToast() {
+  if (toastTimer) {
+    clearTimeout(toastTimer)
+    toastTimer = null
+  }
+  el.toast?.classList.remove('is-visible')
+}
+
+function showToast(msg, ms = 3000, tone = 'auto') {
+  if (!el.toast) return
+  const text = String(msg ?? '')
+  const resolvedTone =
+    tone !== 'auto'
+      ? tone
+      : /(失败|错误|无法|拒绝|超时|异常|上限|无效|缺少)/.test(text)
+        ? 'error'
+        : /(已创建|已发送|已保存|已更新|已复制|已完成|已恢复|已通知|已刷新)/.test(text)
+          ? 'success'
+          : 'info'
+  if (el.toastMsg) {
+    el.toastMsg.textContent = text
+  } else {
+    el.toast.textContent = text
+  }
+  el.toast.dataset.tone = resolvedTone
   el.toast.classList.add('is-visible')
   if (toastTimer) clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => el.toast.classList.remove('is-visible'), ms)
+  toastTimer = setTimeout(() => hideToast(), ms)
 }
+el.btnCloseToast?.addEventListener('click', (e) => {
+  e.stopPropagation()
+  hideToast()
+})
 
 function fmtRelTime(ts) {
   if (!ts) return ''
@@ -350,35 +463,78 @@ function zoomAroundPoint(clientX, clientY, factor) {
   updateTransform()
 }
 
+let layoutSaveInFlight = false
+let layoutSaveQueued = false
+
+function flushLayoutToWorkerNow() {
+  if (state.demoMode || !hasOrca) return
+  if (layoutSaveInFlight) {
+    layoutSaveQueued = true
+    return
+  }
+  layoutSaveInFlight = true
+  layoutSaveQueued = false
+  const payload = normalizeScene(state.layout)
+  requestWorker('swarm.saveLayout', { layout: payload })
+    .then((res) => {
+      if (res?.ok && res.layout && typeof res.layout.updatedAt === 'number') {
+        if (res.layout.updatedAt > (state.layout.updatedAt || 0) && !state.drag) {
+          state.layout.updatedAt = res.layout.updatedAt
+          if (state.liveLayout) state.liveLayout.updatedAt = res.layout.updatedAt
+        }
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      layoutSaveInFlight = false
+      if (layoutSaveQueued) {
+        layoutSaveQueued = false
+        flushLayoutToWorkerNow()
+      }
+    })
+}
+
+function persistLayoutNow() {
+  if (state.demoMode) return
+  if (state.saveTimer) {
+    clearTimeout(state.saveTimer)
+    state.saveTimer = null
+  }
+  state.layout.updatedAt = Math.max(Date.now(), (state.layout.updatedAt || 0) + 1)
+  const snap = normalizeScene(state.layout)
+  state.liveLayout = snap
+  if (state.docSession) {
+    try { state.docSession.change(snap) } catch { /* read-only */ }
+  }
+  flushLayoutToWorkerNow()
+}
+
 function persistLayoutDebounced() {
   if (state.demoMode) return
-  state.layout.updatedAt = Date.now()
+  state.layout.updatedAt = Math.max(Date.now(), (state.layout.updatedAt || 0) + 1)
+  const snap = normalizeScene(state.layout)
+  state.liveLayout = snap
   if (state.docSession) {
-    try { state.docSession.change(state.layout) } catch { /* read-only */ }
+    try { state.docSession.change(snap) } catch { /* read-only */ }
   }
   if (state.saveTimer) clearTimeout(state.saveTimer)
   state.saveTimer = setTimeout(() => {
     state.saveTimer = null
-    if (hasOrca) {
-      requestWorker('swarm.saveLayout', { layout: state.layout }).catch(() => {})
-    }
-  }, 240)
+    flushLayoutToWorkerNow()
+  }, 80)
+}
+
+function hasValidPos(pos) {
+  return Boolean(pos && typeof pos.x === 'number' && typeof pos.y === 'number' && Number.isFinite(pos.x) && Number.isFinite(pos.y))
 }
 
 function ensureBotPositions(bots) {
   if (!bots || bots.length === 0) return
-  const missing = bots.filter((b) => !state.layout.positions[b.key])
+  const missing = bots.filter((b) => !hasValidPos(state.layout.positions[b.key]))
+  // NEVER alter or run collision auto-rearrange on already-saved user coordinates during refresh!
+  if (missing.length === 0) return
+
   const { expandedHistorySet, expandedChatsSet, hiddenChatIdsSet } = getExpandedSets()
-  const hasOverlap = hasAnyNodeOverlap(
-    bots,
-    state.layout.positions,
-    state.viewStyle,
-    expandedHistorySet,
-    state.settings.showSettledWorkers,
-    expandedChatsSet,
-    hiddenChatIdsSet
-  )
-  if (missing.length === 0 && !hasOverlap) return
 
   if (missing.length === bots.length) {
     const { positions } = computeAutoLayout(
@@ -391,32 +547,72 @@ function ensureBotPositions(bots) {
       hiddenChatIdsSet
     )
     state.layout.positions = positions
+    persistLayoutNow()
     return
   }
 
-  if (missing.length > 0) {
-    const { positions } = computeAutoLayout(
-      bots,
-      state.layout.nodeDomains,
+  // Brand-new bot(s) appeared: place ONLY the missing bot(s) in open space without moving any existing bot!
+  const { positions: autoCandidates } = computeAutoLayout(
+    bots,
+    state.layout.nodeDomains,
+    expandedHistorySet,
+    state.settings.showSettledWorkers,
+    state.viewStyle,
+    expandedChatsSet,
+    hiddenChatIdsSet
+  )
+  const existingBoxes = bots
+    .filter((b) => hasValidPos(state.layout.positions[b.key]))
+    .map((b) =>
+      getBotBoundingBox(
+        b,
+        state.layout.positions[b.key],
+        state.viewStyle,
+        expandedHistorySet,
+        state.settings.showSettledWorkers,
+        expandedChatsSet,
+        hiddenChatIdsSet
+      )
+    )
+  const overlapsExisting = (box) =>
+    existingBoxes.some(
+      (eb) =>
+        box.x < eb.x + eb.w + 24 &&
+        box.x + box.w + 24 > eb.x &&
+        box.y < eb.y + eb.h + 24 &&
+        box.y + box.h + 24 > eb.y
+    )
+
+  for (const b of missing) {
+    const cand = autoCandidates[b.key] || { x: 100, y: 120 }
+    let placed = { x: Math.round(cand.x), y: Math.round(cand.y) }
+    let box = getBotBoundingBox(
+      b,
+      placed,
+      state.viewStyle,
       expandedHistorySet,
       state.settings.showSettledWorkers,
-      state.viewStyle,
       expandedChatsSet,
       hiddenChatIdsSet
     )
-    for (const b of missing) {
-      if (positions[b.key]) state.layout.positions[b.key] = positions[b.key]
+    if (overlapsExisting(box)) {
+      const maxRight = existingBoxes.reduce((acc, eb) => Math.max(acc, eb.x + eb.w), 60)
+      const minTop = existingBoxes.reduce((acc, eb) => Math.min(acc, eb.y), 100)
+      placed = { x: Math.round(maxRight + 48), y: Math.round(minTop) }
+      box = getBotBoundingBox(
+        b,
+        placed,
+        state.viewStyle,
+        expandedHistorySet,
+        state.settings.showSettledWorkers,
+        expandedChatsSet,
+        hiddenChatIdsSet
+      )
     }
+    state.layout.positions[b.key] = placed
+    existingBoxes.push(box)
   }
-
-  // Gently resolve collisions without discarding the user's free-drag arrangement
-  state.layout.positions = resolveCollisions(state.layout.positions, bots, {
-    expandedHistorySet,
-    showSettledDefault: state.settings.showSettledWorkers,
-    viewStyle: state.viewStyle,
-    expandedChatsSet,
-    hiddenChatIdsSet
-  })
+  persistLayoutNow()
 }
 
 async function fetchMissingAvatars(bots) {
@@ -560,22 +756,8 @@ function setViewStyle(nextStyle, options = {}) {
   const normalized = nextStyle === 'avatar' ? 'avatar' : 'card'
   state.viewStyle = normalized
   state.layout.viewStyle = normalized
-  const bots = state.snapshot?.bots || []
-  if (bots.length > 0 && !options.skipRelayout) {
-    const { expandedHistorySet, expandedChatsSet, hiddenChatIdsSet } = getExpandedSets()
-    const { positions } = computeAutoLayout(
-      bots,
-      state.layout.nodeDomains,
-      expandedHistorySet,
-      state.settings.showSettledWorkers,
-      normalized,
-      expandedChatsSet,
-      hiddenChatIdsSet
-    )
-    state.layout.positions = positions
-  }
   if (!options.silent) {
-    persistLayoutDebounced()
+    persistLayoutNow()
     showToast(normalized === 'card' ? '已切换为企业卡片风格' : '已切换为极简头像风格')
   }
   renderCanvas()
@@ -655,7 +837,7 @@ function bindCustomGroupEvents() {
       const g = state.layout.groups.find((x) => x.id === span.dataset.groupRename)
       if (!g) return
       const next = window.prompt('分组名称', g.title)
-      if (next && next.trim()) { g.title = next.trim().slice(0, 60); persistLayoutDebounced(); renderCanvas() }
+      if (next && next.trim()) { g.title = next.trim().slice(0, 60); persistLayoutNow(); renderCanvas() }
     })
   })
   el.groupsLayer.querySelectorAll('[data-group-del]').forEach((btn) => {
@@ -664,7 +846,7 @@ function bindCustomGroupEvents() {
     btn.addEventListener('click', (e) => {
       e.stopPropagation()
       state.layout.groups = state.layout.groups.filter((g) => g.id !== btn.dataset.groupDel)
-      persistLayoutDebounced()
+      persistLayoutNow()
       renderCanvas()
     })
   })
@@ -1334,7 +1516,7 @@ function openBotContextMenu(botKey, clientX, clientY) {
       icon: '＋',
       label: '新建聊天',
       kbd: 'N',
-      action: () => openQuickNewChatModal(bot.key)
+      action: () => openAgentPicker(bot.key)
     },
     {
       icon: '↗',
@@ -1370,7 +1552,7 @@ function openChatContextMenu(botKey, chatId, clientX, clientY) {
       icon: '＋',
       label: `在「${bot.name}」新建聊天`,
       kbd: 'N',
-      action: () => openQuickNewChatModal(bot.key)
+      action: () => openAgentPicker(bot.key)
     },
     {
       icon: '⧉',
@@ -1398,11 +1580,6 @@ function openBlankContextMenu(clientX, clientY) {
       action: () => openCreateBotModal()
     },
     { sep: true },
-    {
-      icon: '⊞',
-      label: '整理对齐',
-      action: () => runAutoLayoutAction()
-    },
     {
       icon: '⊡',
       label: '适配全图',
@@ -1480,17 +1657,24 @@ function ensureElapsedTickerRunning() {
 }
 
 function syncComposerActionButtons() {
-  const sendBtn = document.getElementById('btnSendChat') || document.getElementById('btnSendWorkerMsg')
+  const sendBtn =
+    document.getElementById('btnSendChat') ||
+    document.getElementById('btnSendWorkerMsg') ||
+    document.getElementById('btnSendDraftChat')
   const stopBtn = document.getElementById('btnStopSession')
-  if (!sendBtn || !stopBtn) return
+  if (!sendBtn) return
   const inp = document.getElementById('chatComposerInput')
   const hasContent = Boolean((inp?.value || '').trim()) || state.pendingAttachments.length > 0
   const isBusy = state.chatSending || state.workerSending
-  const showStop = stopBtn.dataset.canStop === '1' && !hasContent && !isBusy
-  stopBtn.style.display = showStop ? 'inline-flex' : 'none'
-  sendBtn.style.display = showStop ? 'none' : 'inline-flex'
+  if (stopBtn) {
+    const showStop = stopBtn.dataset.canStop === '1' && !hasContent && !isBusy
+    stopBtn.style.display = showStop ? 'inline-flex' : 'none'
+    sendBtn.style.display = showStop ? 'none' : 'inline-flex'
+  }
   if (state.chatModalView === 'chat') {
     sendBtn.disabled = !state.selectedChatId || state.chatSending
+  } else if (state.chatModalView === 'draft-chat') {
+    sendBtn.disabled = state.chatSending || !hasContent
   } else if (state.chatModalView === 'worker') {
     sendBtn.disabled = state.workerSending
   }
@@ -1501,6 +1685,9 @@ function closeChatModal() {
   state.chatModalBotKey = null
   state.chatModalEntityId = null
   state.chatModalReturnView = null
+  state.draftChatAgent = null
+  state.draftChatAgentName = null
+  state.draftChatBody = ''
   state.workerHistory = null
   state.workerLoading = false
   state.workerSending = false
@@ -1552,9 +1739,10 @@ function replaceFileExt(fileName, newExt) {
   return `${fileName}${newExt}`
 }
 
-const MAX_IPC_IMAGE_BYTES = 480 * 1024 // 480 KB -> safely under Orca 1 MiB IPC JSON frame limit after base64
-const MAX_IPC_IMAGE_DIM = 1920
-const MAX_NON_IMAGE_BYTES = 700 * 1024 // 700 KB -> ~933 KB base64 safely under 1 MiB IPC limit
+const MAX_UPLOAD_ATTACHMENT_BYTES = 8 * 1024 * 1024 // 8 MiB supported via chunked IPC upload
+const AUTO_COMPRESS_IMAGE_THRESHOLD_BYTES = 7.5 * 1024 * 1024 // Only compress ultra-huge > 7.5 MiB raw images
+const MAX_IPC_IMAGE_DIM = 3840
+const UPLOAD_CHUNK_BASE64_LEN = 96 * 1024 // 98,304 base64 chars (~72 KB raw) -> every IPC request stays < 105 KB
 
 function loadImageElementFromDataUrl(dataUrl) {
   return new Promise((resolve, reject) => {
@@ -1571,7 +1759,7 @@ async function compressImageDataUrlIfNeeded(dataUrl, fileName, mimeType) {
   const origBytes = estimateBase64Bytes(origB64)
   const isAnimatedOrVector =
     /image\/(gif|svg\+xml)/i.test(mimeType || '') || /\.(gif|svg)$/i.test(fileName || '')
-  if (isAnimatedOrVector) {
+  if (isAnimatedOrVector || origBytes <= AUTO_COMPRESS_IMAGE_THRESHOLD_BYTES) {
     return {
       dataUrl,
       dataBase64: origB64,
@@ -1585,10 +1773,7 @@ async function compressImageDataUrlIfNeeded(dataUrl, fileName, mimeType) {
   const img = await loadImageElementFromDataUrl(dataUrl)
   const natW = img.naturalWidth || img.width || 0
   const natH = img.naturalHeight || img.height || 0
-  const needsResize = natW > MAX_IPC_IMAGE_DIM || natH > MAX_IPC_IMAGE_DIM
-  const needsCompress = origBytes > MAX_IPC_IMAGE_BYTES || needsResize
-
-  if (!needsCompress || natW === 0 || natH === 0) {
+  if (natW === 0 || natH === 0) {
     return {
       dataUrl,
       dataBase64: origB64,
@@ -1632,23 +1817,21 @@ async function compressImageDataUrlIfNeeded(dataUrl, fileName, mimeType) {
     return { outUrl, b64, bytes: estimateBase64Bytes(b64), mime: actualMime }
   }
 
-  // Prefer WebP when supported (smaller + preserves alpha), fall back to JPEG
   let preferredFmt = 'image/jpeg'
   try {
-    const probe = encodeCandidate(scale, 'image/webp', 0.88)
+    const probe = encodeCandidate(scale, 'image/webp', 0.9)
     if (probe.mime === 'image/webp' && probe.bytes > 0) preferredFmt = 'image/webp'
   } catch { /* fallback to jpeg */ }
 
-  let best = encodeCandidate(scale, preferredFmt, 0.88)
-  const qualities = [0.8, 0.72, 0.62, 0.52]
+  let best = encodeCandidate(scale, preferredFmt, 0.9)
+  const qualities = [0.84, 0.76, 0.68]
   for (const q of qualities) {
-    if (best.bytes <= MAX_IPC_IMAGE_BYTES) break
+    if (best.bytes <= AUTO_COMPRESS_IMAGE_THRESHOLD_BYTES) break
     best = encodeCandidate(scale, preferredFmt, q)
   }
-  // If still above 480 KB (e.g. very noisy 1920px photo), step down resolution gracefully
-  while (best.bytes > MAX_IPC_IMAGE_BYTES && scale > 0.35) {
-    scale *= 0.78
-    best = encodeCandidate(scale, 'image/jpeg', 0.78)
+  while (best.bytes > AUTO_COMPRESS_IMAGE_THRESHOLD_BYTES && scale > 0.35) {
+    scale *= 0.8
+    best = encodeCandidate(scale, 'image/jpeg', 0.8)
   }
 
   const outExt = best.mime === 'image/webp' ? '.webp' : '.jpg'
@@ -1726,8 +1909,8 @@ function addFilesAsPendingAttachments(fileList) {
       showToast(`图片「${fallbackName}」超过 20 MiB 上限，已跳过`, 3600)
       continue
     }
-    if (!isImage && file.size > MAX_NON_IMAGE_BYTES) {
-      showToast(`文件「${fallbackName}」超过 700 KB 单次传输限制 (${fmtFileSize(file.size)})`, 4000)
+    if (!isImage && file.size > MAX_UPLOAD_ATTACHMENT_BYTES) {
+      showToast(`文件「${fallbackName}」超过 8 MiB 上传上限 (${fmtFileSize(file.size)})`, 4000)
       continue
     }
 
@@ -1757,10 +1940,10 @@ function addFilesAsPendingAttachments(fileList) {
           finalPreviewUrl = opt.dataUrl
           finalBytes = opt.sizeBytes
           if (opt.compressed) {
-            showToast(`已自动优化图片「${fallbackName}」至 ${fmtFileSize(finalBytes)}`, 2200)
+            showToast(`已自动优化超大图片「${fallbackName}」至 ${fmtFileSize(finalBytes)}`, 2400)
           }
-          if (finalBytes > MAX_NON_IMAGE_BYTES) {
-            showToast(`图片「${fallbackName}」压缩后仍超出传输上限 (${fmtFileSize(finalBytes)})`, 4000)
+          if (finalBytes > MAX_UPLOAD_ATTACHMENT_BYTES) {
+            showToast(`图片「${fallbackName}」超过 8 MiB 上传上限 (${fmtFileSize(finalBytes)})`, 4000)
             return
           }
         }
@@ -1783,6 +1966,52 @@ function addFilesAsPendingAttachments(fileList) {
   }
 }
 
+async function uploadSingleAttachmentChunked(env, att) {
+  const cleanB64 = String(att.dataBase64 || '')
+    .trim()
+    .replace(/^data:[^;]+;base64,/i, '')
+    .replace(/\s+/g, '')
+  if (!cleanB64) {
+    return { ok: false, error: '附件内容为空' }
+  }
+
+  // Small payload: single-shot IPC request (well under 256 KiB limit)
+  if (cleanB64.length <= UPLOAD_CHUNK_BASE64_LEN) {
+    return await requestWorker('swarm.uploadChatAttachment', {
+      environment: env,
+      fileName: att.fileName,
+      mimeType: att.mimeType,
+      dataBase64: cleanB64
+    }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+  }
+
+  // Larger payload: split into <= 96 KB base64 slices so every IPC frame stays < 105 KB
+  const uploadId = `up_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  const totalChunks = Math.ceil(cleanB64.length / UPLOAD_CHUNK_BASE64_LEN)
+  let lastRes = null
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    const start = chunkIndex * UPLOAD_CHUNK_BASE64_LEN
+    const slice = cleanB64.slice(start, start + UPLOAD_CHUNK_BASE64_LEN)
+    const res = await requestWorker('swarm.uploadChatAttachment', {
+      environment: env,
+      fileName: att.fileName,
+      mimeType: att.mimeType,
+      dataBase64: slice,
+      uploadId,
+      chunkIndex,
+      totalChunks
+    }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+    if (!res || !res.ok) {
+      return {
+        ok: false,
+        error: res?.error || `分片 ${chunkIndex + 1}/${totalChunks} 上传失败`
+      }
+    }
+    lastRes = res
+  }
+  return lastRes || { ok: false, error: '分片上传未返回路径' }
+}
+
 async function uploadPendingAttachmentsAndBuildText(bot, rawText, pendingList) {
   const pending = [...(pendingList || [])]
   if (pending.length === 0) return { ok: true, text: rawText, uploadedPaths: [] }
@@ -1798,12 +2027,7 @@ async function uploadPendingAttachmentsAndBuildText(bot, rawText, pendingList) {
         state.imageCache[uploadedPath] = att.previewUrl
       }
     } else {
-      const res = await requestWorker('swarm.uploadChatAttachment', {
-        environment: bot.environment,
-        fileName: att.fileName,
-        mimeType: att.mimeType,
-        dataBase64: att.dataBase64
-      }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+      const res = await uploadSingleAttachmentChunked(bot.environment, att)
       if (!res || !res.ok || !res.path) {
         return { ok: false, error: `上传附件「${att.fileName}」失败：${res?.error || '未知错误'}` }
       }
@@ -1818,6 +2042,47 @@ async function uploadPendingAttachmentsAndBuildText(bot, rawText, pendingList) {
   }
 
   return { ok: true, text: lines.join('\n'), uploadedPaths }
+}
+
+const inFlightImageReads = new Map()
+
+async function fetchLocalImageDataUrl(absPath, env) {
+  const cacheKey = `${env}::${absPath}`
+  if (inFlightImageReads.has(cacheKey)) {
+    return await inFlightImageReads.get(cacheKey)
+  }
+
+  const task = (async () => {
+    const first = await requestWorker('swarm.readLocalImage', { path: absPath, environment: env })
+    if (!first || !first.ok) {
+      return { ok: false, error: first?.error || '文件不可访问' }
+    }
+    if (first.dataUrl) {
+      return { ok: true, dataUrl: first.dataUrl }
+    }
+    if (first.chunked && typeof first.totalChunks === 'number' && first.totalChunks > 0) {
+      const chunks = [first.chunkDataBase64 || '']
+      for (let idx = 1; idx < first.totalChunks; idx++) {
+        const next = await requestWorker('swarm.readLocalImageChunk', {
+          path: absPath,
+          environment: env,
+          chunkIndex: idx
+        })
+        if (!next || !next.ok || typeof next.chunkDataBase64 !== 'string') {
+          return { ok: false, error: next?.error || `图片分片 ${idx + 1}/${first.totalChunks} 读取失败` }
+        }
+        chunks.push(next.chunkDataBase64)
+      }
+      const mime = first.mime || 'image/png'
+      return { ok: true, dataUrl: `data:${mime};base64,${chunks.join('')}` }
+    }
+    return { ok: false, error: '图片响应格式无效' }
+  })().finally(() => {
+    inFlightImageReads.delete(cacheKey)
+  })
+
+  inFlightImageReads.set(cacheKey, task)
+  return await task
 }
 
 function getImageResolverForEnv(env) {
@@ -1865,7 +2130,7 @@ function hydrateChatImages(env) {
       return
     }
 
-    requestWorker('swarm.readLocalImage', { path: absPath, environment: env })
+    fetchLocalImageDataUrl(absPath, env)
       .then((res) => {
         if (res?.ok && res.dataUrl) {
           state.imageCache[cacheKey] = res.dataUrl
@@ -2435,32 +2700,39 @@ function renderLiveTelemetryBlock(history, isWorking) {
   `
 }
 
-function renderUserBubbleHtml(mainText, options = {}) {
-  const { mdOpts = null, msgIdx = null } = options
-  const idxAttr = msgIdx != null ? ` data-msg-idx="${msgIdx}" data-msg-role="user"` : ''
-  // Extract image attachment lines so thumbnails render cleanly ABOVE the user prose inside the bubble!
-  const lines = String(mainText || '').split(/\r?\n/)
-  const mediaLines = []
-  const textLines = []
-  for (const line of lines) {
-    const t = line.trim()
-    if (
-      /^\[附件图片[:：]\s*[^\]]+\]$/.test(t) ||
-      /^!\[[^\]]*\]\([^)\s]+\)$/.test(t) ||
-      (/^\/[^\s]+\.(png|jpe?g|webp|gif|svg)$/i.test(t) && !t.includes('..'))
-    ) {
-      mediaLines.push(t)
-    } else {
-      textLines.push(line)
+function renderUserAttachmentsHtml(attachments, mdOpts) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return ''
+  const richImages = []
+  const chipItems = []
+  for (const att of attachments) {
+    if (att.kind === 'image' && (att.path || att.url)) {
+      if (att.path) {
+        richImages.push(`[附件图片: ${att.path}]`)
+      } else if (att.url) {
+        richImages.push(`![${att.label || '图片'}](${att.url})`)
+      }
+    } else if (att.kind === 'image') {
+      chipItems.push(`<span class="orca-md-img-pill">🖼 ${esc(att.label || '图片附件')}</span>`)
+    } else if (att.kind === 'file') {
+      chipItems.push(`<span class="orca-md-file-chip" title="${esc(att.path || att.label)}">📎 ${esc(att.label || '附件')}</span>`)
     }
   }
-  const cleanText = textLines.join('\n').trim()
-  const mediaHtml = mediaLines.length > 0 ? `<div class="orca-msg-user-media">${renderMarkdown(mediaLines.join('\n'), mdOpts)}</div>` : ''
-  if (!cleanText && mediaHtml) {
-    return `<div class="orca-msg-user is-rich"${idxAttr}>${mediaHtml}</div>`
+  const mediaCardsHtml = richImages.length > 0 ? `<div class="orca-msg-user-media">${renderMarkdown(richImages.join('\n'), mdOpts)}</div>` : ''
+  const pillsHtml = chipItems.length > 0 ? `<div class="orca-msg-user-chips">${chipItems.join('')}</div>` : ''
+  return `${mediaCardsHtml}${pillsHtml}`
+}
+
+function renderUserBubbleHtml(mainText, options = {}) {
+  const { mdOpts = null, msgIdx = null, attachments = [] } = options
+  const idxAttr = msgIdx != null ? ` data-msg-idx="${msgIdx}" data-msg-role="user"` : ''
+  const attHtml = renderUserAttachmentsHtml(attachments, mdOpts)
+  const cleanText = String(mainText || '').trim()
+
+  if (!cleanText && attHtml) {
+    return `<div class="orca-msg-user is-rich is-media-only"${idxAttr}>${attHtml}</div>`
   }
-  if (mediaHtml || hasMarkdownSyntax(cleanText)) {
-    return `<div class="orca-msg-user is-rich"${idxAttr}>${mediaHtml}${cleanText ? renderMarkdown(cleanText, mdOpts) : ''}</div>`
+  if (attHtml || hasMarkdownSyntax(cleanText)) {
+    return `<div class="orca-msg-user is-rich"${idxAttr}>${attHtml}${cleanText ? renderMarkdown(cleanText, mdOpts) : ''}</div>`
   }
   return `<div class="orca-msg-user"${idxAttr}>${esc(cleanText)}</div>`
 }
@@ -2505,6 +2777,61 @@ function hasMarkdownSyntax(text) {
   return /(^|\n)\s*(#{1,4}\s|[-*•]\s|\d+[.)]\s|>\s|```|---)|(\*\*[^*\n]+\*\*)|(`[^`\n]+`)|(\|.*\|)/m.test(text)
 }
 
+function renderWorkStepsDisclosure(workSteps, summaryLabel, detailKey) {
+  if (!Array.isArray(workSteps) || workSteps.length === 0 || !summaryLabel) return ''
+  const rowsHtml = workSteps
+    .map((s) => {
+      if (s.kind === 'tool') {
+        const icon = s.isError ? '✗' : s.state === 'running' ? '◌' : '✓'
+        return `
+          <div class="orca-tool-row ${s.isError ? 'is-err' : ''}">
+            <span class="orca-tool-row-ico">${icon}</span>
+            <strong>${esc(s.name || 'tool')}</strong>
+            ${s.detail ? `<span class="orca-tool-row-detail" title="${esc(s.detail)}">${esc(s.detail)}</span>` : ''}
+          </div>`
+      }
+      if (s.kind === 'note') {
+        const note = String(s.text || '').replace(/\s+/g, ' ').trim()
+        if (!note) return ''
+        const snippet = note.length > 220 ? `${note.slice(0, 219)}…` : note
+        return `<div class="orca-tool-row is-prose"><span class="orca-tool-row-ico">·</span><span class="orca-tool-row-detail">${esc(snippet)}</span></div>`
+      }
+      const thought = String(s.text || '').trim()
+      if (!thought) return ''
+      const snippet = thought.length > 180 ? `${thought.slice(0, 179)}…` : thought
+      return `<div class="orca-tool-row is-prose"><span class="orca-tool-row-ico">💭</span><span class="orca-tool-row-detail">${esc(snippet)}</span></div>`
+    })
+    .filter(Boolean)
+    .join('')
+
+  if (!rowsHtml) return ''
+  return `
+    <details class="orca-work-disclosure" data-detail-key="${esc(detailKey)}">
+      <summary>
+        <span class="orca-work-ico">${SVG_WRENCH_ICON}</span>
+        <span class="orca-work-label">${esc(summaryLabel)}</span>
+        <span class="orca-work-chev">›</span>
+      </summary>
+      <div class="orca-work-timeline">${rowsHtml}</div>
+    </details>
+  `
+}
+
+function renderSystemMetaDisclosures(metaList, sysSeqRef) {
+  if (!Array.isArray(metaList) || metaList.length === 0) return ''
+  return metaList
+    .map((m) => {
+      const sKey = `sys:${sysSeqRef.count++}`
+      return `
+        <details class="orca-sys-collapse" data-detail-key="${sKey}">
+          <summary><span class="orca-sys-collapse-label">${esc(m.label || '系统说明')}</span><span class="orca-sys-collapse-chev">›</span></summary>
+          <div class="orca-sys-collapse-body">${esc(m.body || '')}</div>
+        </details>
+      `
+    })
+    .join('')
+}
+
 function renderTranscriptMessages(entries, options = {}) {
   const {
     isWorking = false,
@@ -2513,95 +2840,75 @@ function renderTranscriptMessages(entries, options = {}) {
     mdOpts = null,
     hasOptimistic = false
   } = options
+
+  const turns = normalizeTranscript(entries || [], { suppressTrailingWork })
   const parts = []
-  let pendingSteps = []
-  let toolGroupSeq = 0
-  let sysGroupSeq = 0
+  let workSeq = 0
+  let evSeq = 0
   let msgSeq = 0
+  const sysSeqRef = { count: 0 }
 
-  const flushWorkSteps = () => {
-    if (pendingSteps.length === 0) return
-    const tools = pendingSteps.filter((s) => s.kind === 'tool')
-    const thoughts = pendingSteps.filter((s) => s.kind === 'reasoning' && (s.text || '').trim())
-    if (tools.length === 0 && thoughts.length === 0) {
-      pendingSteps = []
-      return
-    }
-    const gKey = `tools:${toolGroupSeq++}`
-    const uniqueNames = Array.from(new Set(tools.map((t) => t.name || 'tool')))
-    const summaryNames = uniqueNames.slice(0, 3).join(', ')
-    const suffix = uniqueNames.length > 3 ? '…' : ''
-    const summaryLabel =
-      tools.length > 0
-        ? `已调用 ${tools.length} 个工具 · ${summaryNames}${suffix}`
-        : `思考过程（${thoughts.length} 步）`
-
-    const rowsHtml = pendingSteps
-      .map((s) => {
-        if (s.kind === 'tool') {
-          const icon = s.isError ? '✗' : s.state === 'running' ? '◌' : '✓'
-          return `
-            <div class="orca-tool-row ${s.isError ? 'is-err' : ''}">
-              <span>${icon}</span>
-              <strong>${esc(s.name || 'tool')}</strong>
-              ${s.detail ? `<span class="orca-tool-row-detail" title="${esc(s.detail)}">${esc(s.detail)}</span>` : ''}
-            </div>`
-        }
-        const thought = (s.text || '').trim()
-        if (!thought) return ''
-        const snippet = thought.length > 180 ? `${thought.slice(0, 179)}…` : thought
-        return `<div class="orca-tool-row" style="font-family:var(--font-sans);color:var(--muted-fg)"><span>💭</span><span class="orca-tool-row-detail" style="white-space:normal">${esc(snippet)}</span></div>`
-      })
-      .filter(Boolean)
-      .join('')
-
-    parts.push(`
-      <details class="orca-tool-collapse" data-detail-key="${gKey}">
-        <summary>${esc(summaryLabel)}</summary>
-        <div class="orca-tool-collapse-body">${rowsHtml}</div>
-      </details>
-    `)
-    pendingSteps = []
-  }
-
-  for (const entry of entries || []) {
-    if (entry.kind === 'tool' || entry.kind === 'reasoning') {
-      pendingSteps.push(entry)
+  for (const turn of turns) {
+    if (turn.kind === 'system-event') {
+      const eKey = `ev:${evSeq++}`
+      parts.push(`
+        <details class="orca-sys-event-collapse" data-detail-key="${eKey}">
+          <summary>
+            <span class="orca-sys-event-dot"></span>
+            <span class="orca-sys-event-label" title="${esc(turn.label)}">${esc(turn.label)}</span>
+            <span class="orca-sys-event-chev">›</span>
+          </summary>
+          <div class="orca-sys-event-body">${renderMarkdown(turn.detailText || '', mdOpts)}</div>
+        </details>
+      `)
       continue
     }
-    if (entry.kind === 'message') {
-      if (entry.role === 'system') continue
-      flushWorkSteps()
-      const { noiseLabel, noiseText, mainText } = splitSystemNoise(entry.text || '')
-      if (noiseText) {
-        const sKey = `sys:${sysGroupSeq++}`
-        parts.push(`
-          <details class="orca-sys-collapse" data-detail-key="${sKey}">
-            <summary>${esc(noiseLabel || '系统说明')}</summary>
-            <div class="orca-sys-collapse-body">${esc(noiseText)}</div>
-          </details>
-        `)
+
+    if (turn.kind === 'user') {
+      const metaHtml = renderSystemMetaDisclosures(turn.systemMeta, sysSeqRef)
+      if (metaHtml) parts.push(metaHtml)
+      if (turn.text || (turn.attachments && turn.attachments.length > 0)) {
+        const curMsgIdx = msgSeq++
+        parts.push(
+          renderUserBubbleHtml(turn.text, {
+            mdOpts,
+            msgIdx: curMsgIdx,
+            attachments: turn.attachments
+          })
+        )
       }
-      if (!mainText) continue
-      const curMsgIdx = msgSeq++
-      if (entry.role === 'user') {
-        parts.push(renderUserBubbleHtml(mainText, { mdOpts, msgIdx: curMsgIdx }))
-      } else {
-        const timeStr = entry.timestamp ? fmtClock(entry.timestamp) : ''
-        parts.push(`
-          <div class="orca-msg-assistant-wrap" data-msg-idx="${curMsgIdx}" data-msg-role="assistant">
-            <div class="orca-msg-assistant">${renderMarkdown(mainText, mdOpts)}</div>
-            <div class="orca-msg-foot">
-              <button type="button" class="orca-msg-copy-btn" data-copy-msg="1" title="复制全文">${SVG_COPY_ICON}<span>复制全文</span></button>
-              ${timeStr ? `<span>${esc(timeStr)}</span>` : ''}
-            </div>
-          </div>
-        `)
-      }
+      continue
     }
-  }
-  if (!suppressTrailingWork) {
-    flushWorkSteps()
+
+    if (turn.kind === 'assistant-turn') {
+      const metaHtml = renderSystemMetaDisclosures(turn.systemMeta, sysSeqRef)
+      const workHtml = renderWorkStepsDisclosure(turn.workSteps, turn.workSummary, `work:${workSeq++}`)
+      const bodyText = (turn.messages || []).map((m) => m.text).filter(Boolean).join('\n\n')
+      const timeStr = turn.timestamp ? fmtClock(turn.timestamp) : ''
+      if (!bodyText && !workHtml && !metaHtml) continue
+      const curMsgIdx = msgSeq++
+      parts.push(`
+        <div class="orca-msg-assistant-wrap" data-msg-idx="${curMsgIdx}" data-msg-role="assistant">
+          ${metaHtml}
+          ${workHtml}
+          ${bodyText ? `<div class="orca-msg-assistant">${renderMarkdown(bodyText, mdOpts)}</div>` : ''}
+          ${
+            bodyText
+              ? `<div class="orca-msg-foot">
+                  <button type="button" class="orca-msg-copy-btn" data-copy-msg="1" title="复制回答" aria-label="复制回答">${SVG_COPY_ICON}</button>
+                  ${timeStr ? `<span class="orca-msg-time">${esc(timeStr)}</span>` : ''}
+                </div>`
+              : ''
+          }
+        </div>
+      `)
+      continue
+    }
+
+    if (turn.kind === 'trailing-work') {
+      const workHtml = renderWorkStepsDisclosure(turn.workSteps, turn.workSummary, `work:${workSeq++}`)
+      if (workHtml) parts.push(workHtml)
+    }
   }
 
   return parts.length > 0
@@ -2829,7 +3136,7 @@ function patchChatModalHeader(bot) {
 
     if (headerSig !== state.lastHeaderSignature) {
       state.lastHeaderSignature = headerSig
-      if (avatarSlot) avatarSlot.innerHTML = renderBotAvatarHtml(bot, 26, state.avatarCache)
+      if (avatarSlot) avatarSlot.innerHTML = renderBotAvatarHtml(bot, 22, state.avatarCache)
       const titleEl = document.getElementById('chatHeaderTitle')
       if (titleEl) {
         const t = activeChat?.home ? `${bot.name}` : activeChat?.title || bot.name
@@ -2867,7 +3174,7 @@ function patchChatModalHeader(bot) {
 
     if (headerSig !== state.lastHeaderSignature) {
       state.lastHeaderSignature = headerSig
-      if (avatarSlot) avatarSlot.innerHTML = renderBotAvatarHtml(bot, 26, state.avatarCache)
+      if (avatarSlot) avatarSlot.innerHTML = renderBotAvatarHtml(bot, 22, state.avatarCache)
       const ctxAv = document.getElementById('workerCtxAvatarSlot')
       if (ctxAv) ctxAv.innerHTML = renderBotAvatarHtml(bot, 18, state.avatarCache)
       if (statusSlot) {
@@ -2989,12 +3296,11 @@ function bindStreamEvents(bot) {
       const text = msgEl?.innerText ?? msgEl?.textContent ?? ''
       void copyTextToClipboard(text).then(() => {
         btn.classList.add('is-copied')
-        const lbl = btn.querySelector('span')
-        if (lbl) lbl.textContent = '已复制'
+        btn.innerHTML = SVG_CHECK_ICON
         setTimeout(() => {
           btn.classList.remove('is-copied')
-          if (lbl) lbl.textContent = '复制全文'
-        }, 1600)
+          btn.innerHTML = SVG_COPY_ICON
+        }, 1500)
       })
     })
   })
@@ -3114,7 +3420,7 @@ function patchChatModalStream(bot, opts = {}) {
     state.lastStreamSignature = sig
     isLiveActive = isWorking
 
-    const liveTelemetryHtml = !opt ? renderLiveTelemetryBlock(wh, isWorking) : ''
+    const liveTelemetryHtml = !opt && isWorking ? renderLiveTelemetryBlock(wh, true) : ''
     let transcriptHtml = ''
     if (state.workerLoading && !wh && !opt) {
       transcriptHtml = '<div class="orca-muted" style="text-align:center;padding:56px 0">正在读取 Worker 对话记录…</div>'
@@ -3236,7 +3542,7 @@ function mountPersistentChatOrWorkerShell(bot, mountKey) {
   el.chatModal.innerHTML = `
     <div class="orca-chat-topbar" id="chatModalHeader">
       <div class="orca-chat-topbar-left">
-        <span id="chatHeaderAvatarSlot">${renderBotAvatarHtml(bot, 26, state.avatarCache)}</span>
+        <span id="chatHeaderAvatarSlot">${renderBotAvatarHtml(bot, 22, state.avatarCache)}</span>
         <div class="orca-chat-topbar-title-wrap">
           <span class="orca-chat-topbar-title" id="chatHeaderTitle" title="${esc(headerTitle)}">${esc(headerTitle)}</span>
           <span class="orca-chat-header-sep">·</span>
@@ -3330,41 +3636,66 @@ function renderChatModal(opts = {}) {
   let mainHtml = ''
 
   if (state.chatModalView === 'draft-chat') {
-    const mm = resolveDisplayModelMeta(bot, null, null)
-    const modelMetaLabel = [mm.modelLabel || mm.agentName, mm.effortLabel].filter(Boolean).join(' ')
+    const chosenAgentId = state.draftChatAgent || bot.agent || 'antigravity'
+    const chosenAgentName = state.draftChatAgentName || getAgentDisplayName(chosenAgentId)
+    const isSideAgent = chosenAgentId.toLowerCase() !== (bot.agent || '').toLowerCase()
+    const mm = resolveDisplayModelMeta(bot, null, { agent: chosenAgentId })
+    const modelMetaLabel = isSideAgent
+      ? chosenAgentName
+      : [mm.modelLabel || chosenAgentName, mm.effortLabel].filter(Boolean).join(' ')
+    const optHtml =
+      state.optimisticPending?.targetKey === `draft-chat::${bot.key}`
+        ? `<div class="orca-chat-messages">${renderOptimisticPendingHtml(state.optimisticPending, { resolveLocalImage: getImageResolverForEnv(bot.environment) })}</div>`
+        : ''
     mainHtml = `
       <div class="orca-chat-topbar" id="chatModalHeader">
         <div class="orca-chat-topbar-left">
-          ${renderBotAvatarHtml(bot, 26, state.avatarCache)}
-          <span class="orca-chat-status-inline is-live">新聊天</span>
-          <input type="text" class="orca-chat-draft-title-input" id="draftChatTitleInput" value="${esc(state.draftChatTitle)}" placeholder="可选标题（留空按首句自动命名）" />
-          <span class="orca-chat-header-sub">${esc(bot.name)} · ${esc(bot.host)}</span>
+          ${renderBotAvatarHtml(bot, 22, state.avatarCache)}
+          <div class="orca-chat-topbar-title-wrap">
+            <span class="orca-chat-topbar-title">${esc(bot.name)}</span>
+            <span class="orca-chat-header-sep">·</span>
+            <span class="orca-chat-header-sub">新聊天</span>
+            <span class="orca-draft-agent-badge" title="智能体：${esc(chosenAgentName)}">${getAgentIconSvg(chosenAgentId, 13)}<span>${esc(chosenAgentName)}</span></span>
+          </div>
         </div>
         <div class="orca-chat-topbar-actions">
+          <button type="button" class="orca-icon-ghost" id="btnSwitchDraftAgent" title="切换智能体">⇄</button>
           <button type="button" class="orca-icon-ghost" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
         </div>
       </div>
-      <div class="orca-chat-body" id="chatModalScrollBody">
-        <div class="orca-chat-empty-draft">
-          ${renderBotAvatarHtml(bot, 56, state.avatarCache)}
-          <div style="font-size:16px;font-weight:600;color:var(--fg)">与「${esc(bot.name)}」开启新聊天</div>
-          <div style="font-size:13px;line-height:1.65">
-            在下方输入首条消息并发送，将通过 <code>orca orchestration send --chat new</code> 真实创建独立聊天会话并实时追踪回复。
+      <div class="orca-chat-body-wrap">
+        <div class="orca-chat-body" id="chatModalScrollBody">
+          <div class="orca-chat-stream" id="chatStreamMount">
+            ${
+              optHtml ||
+              `
+              <div class="orca-chat-empty-draft">
+                ${renderBotAvatarHtml(bot, 48, state.avatarCache)}
+                <div class="orca-chat-empty-draft-title">${esc(bot.name)}</div>
+                <div class="orca-chat-empty-draft-sub">${
+                  isSideAgent
+                    ? `支线聊天 · ${esc(chosenAgentName)}（发送首条消息后创建，直接关闭不留空会话）`
+                    : '发送首条消息开始对话，直接关闭不留空会话'
+                }</div>
+              </div>
+              `
+            }
           </div>
         </div>
       </div>
       <div class="orca-chat-composer-lg" id="chatModalFooter">
         <div class="orca-chat-composer-inner">
-          <div class="orca-native-composer-card">
-            <textarea id="chatComposerInput" class="orca-native-composer-input" rows="2" placeholder="输入第一句话开启新聊天…">${esc(state.draftChatBody)}</textarea>
+          <div class="orca-native-composer-card" id="composerDropZone">
+            <div class="orca-attach-strip" id="composerAttachStrip" style="${state.pendingAttachments.length > 0 ? 'display:flex' : 'display:none'}">${renderPendingAttachmentsInner()}</div>
+            <textarea id="chatComposerInput" class="orca-native-composer-input" rows="2" placeholder="有问题尽管问，@ 或 /">${esc(state.draftChatBody)}</textarea>
             <div class="orca-native-composer-bar">
               <div class="orca-native-composer-meta">
-                <span class="orca-composer-meta-pill"><span class="orca-composer-meta-dot"></span>${esc(modelMetaLabel)}</span>
-                <span class="orca-composer-meta-pill">--chat new</span>
+                <button type="button" class="orca-composer-attach-btn" id="btnAddAttachment" title="添加图片或文件 (支持粘贴/拖拽)">＋</button>
+                <span class="orca-composer-shield-btn" title="支持剪贴板粘贴与拖拽上传">${SVG_SHIELD_ICON}</span>
               </div>
               <div class="orca-native-composer-actions">
-                <span class="orca-composer-kbd-hint">Enter 创建并发送</span>
-                <button type="button" class="orca-composer-send-circle" id="btnSendDraftChat" title="创建并发送" ${state.chatSending ? 'disabled' : ''}>↑</button>
+                <span class="orca-composer-meta-pill" id="composerModelMetaPill">${getAgentIconSvg(chosenAgentId, 13)}<span id="composerModelMetaText">${esc(modelMetaLabel)}</span></span>
+                <button type="button" class="orca-composer-send-circle" id="btnSendDraftChat" title="发送消息 (Enter)" ${state.chatSending ? 'disabled' : ''}>↑</button>
               </div>
             </div>
           </div>
@@ -3939,23 +4270,64 @@ function bindStaticModalEvents(bot) {
     if (pid) openWorkerInModal(pid)
   })
 
-  // Draft Chat Composer
+  // Draft Chat Composer (1:1 Orca clean blank chat; close without sending leaves zero trace)
   if (state.chatModalView === 'draft-chat') {
-    const titleInp = document.getElementById('draftChatTitleInput')
     const composer = document.getElementById('chatComposerInput')
-    titleInp?.addEventListener('input', (e) => { state.draftChatTitle = e.target.value })
-    composer?.addEventListener('input', (e) => { state.draftChatBody = e.target.value })
-    const doCreateAndSend = async () => {
-      const text = (composer?.value || '').trim()
-      const subject = (titleInp?.value || '').trim()
-      if (!text || state.chatSending) return
-      await submitCreateNewBotChat(bot, subject, text)
+    document.getElementById('btnSwitchDraftAgent')?.addEventListener('click', () => openAgentPicker(bot.key))
+    document.getElementById('btnAddAttachment')?.addEventListener('click', () => el.chatAttachFileInput?.click())
+    patchAttachmentStripUI()
+
+    if (composer) {
+      composer.addEventListener('input', (e) => {
+        state.draftChatBody = e.target.value
+        composer.style.height = 'auto'
+        composer.style.height = `${Math.min(180, Math.max(38, composer.scrollHeight))}px`
+        syncComposerActionButtons()
+      })
     }
-    document.getElementById('btnSendDraftChat')?.addEventListener('click', doCreateAndSend)
+
+    const doCreateAndSend = async () => {
+      const rawText = (composer?.value || '').trim()
+      const pendingSnapshot = [...state.pendingAttachments]
+      if ((!rawText && pendingSnapshot.length === 0) || state.chatSending) return
+      const chosenAgent = state.draftChatAgent || bot.agent || 'antigravity'
+
+      state.chatSending = true
+      state.optimisticPending = {
+        targetKey: `draft-chat::${bot.key}`,
+        text: rawText,
+        mediaPreviews: pendingSnapshot.filter((a) => a.isImage && a.previewUrl).map((a) => ({ previewUrl: a.previewUrl, fileName: a.fileName })),
+        fileNames: pendingSnapshot.filter((a) => !a.isImage).map((a) => a.fileName),
+        startedAtMs: Date.now()
+      }
+      const streamMount = document.getElementById('chatStreamMount')
+      if (streamMount) {
+        streamMount.innerHTML = `<div class="orca-chat-messages">${renderOptimisticPendingHtml(state.optimisticPending, { resolveLocalImage: getImageResolverForEnv(bot.environment) })}</div>`
+        ensureElapsedTickerRunning()
+      }
+      syncComposerActionButtons()
+
+      const up = await uploadPendingAttachmentsAndBuildText(bot, rawText, pendingSnapshot)
+      if (!up.ok) {
+        state.chatSending = false
+        state.optimisticPending = null
+        renderChatModal()
+        showToast(up.error || '附件上传失败', 4500)
+        return
+      }
+      if (pendingSnapshot.length > 0) {
+        const sentIds = new Set(pendingSnapshot.map((a) => a.id))
+        state.pendingAttachments = state.pendingAttachments.filter((a) => !sentIds.has(a.id))
+        patchAttachmentStripUI()
+      }
+      await submitCreateNewBotChat(bot, '', up.text, chosenAgent)
+    }
+    document.getElementById('btnSendDraftChat')?.addEventListener('click', () => void doCreateAndSend())
     composer?.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void doCreateAndSend() }
     })
+    syncComposerActionButtons()
   }
 
   // Restore hidden chats (available in Bot Config)
@@ -3963,7 +4335,7 @@ function bindStaticModalEvents(bot) {
     const botChatIds = new Set((bot.chats || []).map((c) => c.id))
     state.layout.hiddenChatIds = (state.layout.hiddenChatIds || []).filter((id) => !botChatIds.has(id))
     applyCollisionAvoidance(bot.key)
-    persistLayoutDebounced()
+    persistLayoutNow()
     renderCanvas()
     renderChatModal({ forceRemount: true })
     showToast('已恢复画布上隐藏的聊天')
@@ -4017,7 +4389,7 @@ function bindStaticModalEvents(bot) {
     const domain = document.getElementById('cfgDomainInput')?.value?.trim()
     if (domain) state.layout.nodeDomains[bot.key] = domain
     else delete state.layout.nodeDomains[bot.key]
-    persistLayoutDebounced()
+    persistLayoutNow()
     renderCanvas()
     showToast('已更新画布分组标签')
   })
@@ -4065,12 +4437,10 @@ function startChatReplyPolling(bot, chatId) {
   }, 1000)
 }
 
-async function submitCreateNewBotChat(bot, subject, body) {
-  const cleanSubject = (subject || '').trim() || body.split(/\r?\n/)[0].trim().slice(0, 30)
+async function submitCreateNewBotChat(bot, subject, body, chosenAgent = null) {
+  const cleanSubject = (subject || '').trim() || body.split(/\r?\n/)[0].trim().slice(0, 30) || '新聊天'
+  const effectiveAgent = chosenAgent || bot.agent || 'antigravity'
   state.chatSending = true
-  state.quickChatSending = true
-  if (state.chatModalBotKey === bot.key) renderChatModal()
-  if (state.quickChatBotKey === bot.key) renderQuickNewChatModal()
 
   if (state.demoMode || !hasOrca) {
     const newId = `demo-chat-new-${Date.now()}`
@@ -4093,16 +4463,21 @@ async function submitCreateNewBotChat(bot, subject, body) {
     state.demoChats[newId] = {
       ok: true,
       chatId: newId,
-      agent: bot.agent,
+      agent: effectiveAgent,
       turnState: 'done',
       entries: [
-        { kind: 'message', role: 'user', text: body },
-        { kind: 'message', role: 'assistant', text: `已收到你在新聊天 **${cleanSubject}** 中的消息，在真实 Orca 中通过 \`orca orchestration send --chat new\` 创建并持续对话。` }
+        { kind: 'message', role: 'user', text: body, timestamp: Date.now() },
+        {
+          kind: 'message',
+          role: 'assistant',
+          timestamp: Date.now(),
+          text: `已收到你在新聊天 **${cleanSubject}**（智能体：\`${getAgentDisplayName(effectiveAgent)}\`）中的消息。`
+        }
       ]
     }
     state.chatSending = false
-    state.quickChatSending = false
-    closeQuickNewChatModal()
+    state.optimisticPending = null
+    state.draftChatBody = ''
     openBotChatModal(bot.key, newId, 'chat')
     showToast(`已创建新聊天：${cleanSubject}`)
     return
@@ -4113,19 +4488,24 @@ async function submitCreateNewBotChat(bot, subject, body) {
       botName: bot.name,
       environment: bot.environment,
       subject: cleanSubject,
-      body
+      body,
+      agent: effectiveAgent,
+      botAgent: bot.agent,
+      worktreeId: bot.worktreeId || undefined
     })
     state.chatSending = false
-    state.quickChatSending = false
+    state.optimisticPending = null
     if (!res.ok) {
-      showToast(res.message, 4000)
+      showToast(res.message, 4200, 'error')
       if (state.chatModalBotKey === bot.key) renderChatModal()
-      if (state.quickChatBotKey === bot.key) renderQuickNewChatModal()
       return
     }
 
-    showToast(res.message)
-    closeQuickNewChatModal()
+    if (res.fallbackNotice) {
+      showToast(res.fallbackNotice, 4200, 'info')
+    } else {
+      showToast(res.message)
+    }
 
     // Inject optimistic chat entry until next live snapshot lands
     const newChatId = res.chatId || null
@@ -4148,13 +4528,14 @@ async function submitCreateNewBotChat(bot, subject, body) {
       ]
     }
 
-    state.draftChatTitle = ''
     state.draftChatBody = ''
+    state.draftChatAgent = null
+    state.draftChatAgentName = null
     if (newChatId) {
       state.chatCache[`${bot.environment}::${newChatId}`] = {
         ok: true,
         chatId: newChatId,
-        agent: bot.agent,
+        agent: res.agent || effectiveAgent,
         turnState: 'working',
         startedAtMs: Date.now(),
         entries: [{ kind: 'message', role: 'user', text: body, timestamp: Date.now() }]
@@ -4162,7 +4543,6 @@ async function submitCreateNewBotChat(bot, subject, body) {
       openBotChatModal(bot.key, newChatId, 'chat')
       startChatReplyPolling(bot, newChatId)
     } else {
-      // Refresh snapshot to pick up the newly created chat
       const snap = await requestWorker('swarm.refresh').catch(() => null)
       if (snap) {
         state.liveSnapshot = snap
@@ -4175,94 +4555,216 @@ async function submitCreateNewBotChat(bot, subject, body) {
     }
   } catch (err) {
     state.chatSending = false
-    state.quickChatSending = false
-    showToast(`创建新聊天失败：${String(err)}`, 4000)
+    state.optimisticPending = null
+    showToast(`创建新聊天失败：${String(err)}`, 4200, 'error')
     if (state.chatModalBotKey === bot.key) renderChatModal()
-    if (state.quickChatBotKey === bot.key) renderQuickNewChatModal()
   }
 }
 
-// ===== Quick New Chat Modal (Triggered via N / Mod+N or Right-Click Bot) =====
-function openQuickNewChatModal(botKey) {
+// ===== 1:1 Orca Native Agent Picker for New Chat (N / Mod+N / Right-Click Bot) =====
+function getAvailableAgentsForBot(bot) {
+  const env = bot?.environment || 'local'
+  const rawList =
+    (state.prewarmedAgents[env]?.agents?.length ? state.prewarmedAgents[env].agents : null) ||
+    (state.prewarmedAgents.local?.agents?.length ? state.prewarmedAgents.local.agents : null) ||
+    FALLBACK_AGENT_CATALOG
+
+  const seen = new Set()
+  const out = []
+  const botDefaultId = String(bot?.agent || '').trim().toLowerCase()
+
+  // Pin Bot's default agent at index 0
+  if (botDefaultId) {
+    const hit = rawList.find((a) => String(a.id || '').toLowerCase() === botDefaultId)
+    out.push({
+      id: hit?.id || bot.agent,
+      name: getAgentDisplayName(hit || bot.agent),
+      isBotDefault: true
+    })
+    seen.add(botDefaultId)
+  }
+
+  for (const a of rawList) {
+    const low = String(a?.id || '').trim().toLowerCase()
+    if (!low || seen.has(low)) continue
+    seen.add(low)
+    out.push({
+      id: a.id,
+      name: getAgentDisplayName(a),
+      isBotDefault: false
+    })
+  }
+  return out
+}
+
+function getFilteredAgentPickerItems(bot) {
+  const all = getAvailableAgentsForBot(bot)
+  const q = String(state.agentPickerQuery || '').trim().toLowerCase()
+  if (!q) return all
+  return all.filter(
+    (a) => a.name.toLowerCase().includes(q) || String(a.id || '').toLowerCase().includes(q)
+  )
+}
+
+function openAgentPicker(botKey) {
   const bot = findBot(botKey)
   if (!bot) return
   closeContextMenu()
   setMoreMenu(false)
   setFocusedBot(bot.key)
-  state.quickChatBotKey = bot.key
-  state.quickChatSending = false
-  renderQuickNewChatModal()
-  requestAnimationFrame(() => document.getElementById('qncBody')?.focus())
+  state.agentPickerBotKey = bot.key
+  state.agentPickerQuery = ''
+  state.agentPickerActiveIdx = 0
+  state.agentPickerLoading = false
+  renderAgentPickerModal({ mountShell: true })
+
+  // Lazily fetch live installed agents for this bot's host if not yet prewarmed
+  const env = bot.environment || 'local'
+  if (hasOrca && !state.demoMode && !state.prewarmedAgents[env]?.agents?.length) {
+    state.agentPickerLoading = true
+    requestWorker('swarm.listAgentsAndModels', { environment: env })
+      .then((res) => {
+        state.agentPickerLoading = false
+        if (res?.ok && Array.isArray(res.agents) && res.agents.length > 0) {
+          state.prewarmedAgents[env] = res
+          if (state.agentPickerBotKey === bot.key) {
+            renderAgentPickerListOnly(bot)
+          }
+        }
+      })
+      .catch(() => {
+        state.agentPickerLoading = false
+      })
+  }
 }
 
-function closeQuickNewChatModal() {
-  state.quickChatBotKey = null
-  state.quickChatSending = false
-  el.quickChatModalBackdrop.classList.remove('is-open')
+function closeAgentPicker() {
+  state.agentPickerBotKey = null
+  state.agentPickerQuery = ''
+  state.agentPickerActiveIdx = 0
+  el.agentPickerBackdrop?.classList.remove('is-open')
 }
 
-function renderQuickNewChatModal() {
-  const bot = findBot(state.quickChatBotKey)
-  if (!bot) return closeQuickNewChatModal()
+function selectAgentForDraftChat(bot, agentItem) {
+  if (!bot || !agentItem) return
+  closeAgentPicker()
+  state.draftChatAgent = agentItem.id
+  state.draftChatAgentName = agentItem.name || getAgentDisplayName(agentItem)
+  state.draftChatBody = ''
+  state.pendingAttachments = []
+  openBotChatModal(bot.key, null, 'draft-chat')
+}
 
-  el.quickChatModalBackdrop.classList.add('is-open')
-  el.quickChatModal.innerHTML = `
-    <div class="orca-modal-head">
-      <div class="orca-row" style="gap:9px">
-        ${renderBotAvatarHtml(bot, 28, state.avatarCache)}
-        <div>
-          <div class="orca-modal-title">新建聊天 · ${esc(bot.name)}</div>
-          <div class="orca-muted">${esc(bot.host)} · 发送首句即通过 --chat new 真实创建</div>
-        </div>
+function renderAgentPickerListOnly(bot) {
+  const listEl = document.getElementById('agentPickerList')
+  if (!listEl) return
+  const items = getFilteredAgentPickerItems(bot)
+  if (state.agentPickerActiveIdx >= items.length) {
+    state.agentPickerActiveIdx = Math.max(0, items.length - 1)
+  }
+  if (items.length === 0) {
+    listEl.innerHTML = '<div class="orca-picker-empty">未找到匹配的智能体</div>'
+    return
+  }
+  listEl.innerHTML = items
+    .map(
+      (a, idx) => `
+      <button type="button" class="orca-picker-item ${idx === state.agentPickerActiveIdx ? 'is-active' : ''}" data-picker-idx="${idx}" role="option" aria-selected="${idx === state.agentPickerActiveIdx ? 'true' : 'false'}">
+        <span class="orca-picker-item-ico">${getAgentIconSvg(a.id, 16)}</span>
+        <span class="orca-picker-item-name">${esc(a.name)}</span>
+        ${a.isBotDefault ? '<span class="orca-picker-default-pill">默认</span>' : ''}
+      </button>
+    `
+    )
+    .join('')
+
+  listEl.querySelectorAll('[data-picker-idx]').forEach((btn) => {
+    btn.addEventListener('mouseenter', () => {
+      const idx = Number(btn.dataset.pickerIdx)
+      if (idx !== state.agentPickerActiveIdx) {
+        state.agentPickerActiveIdx = idx
+        listEl.querySelectorAll('.orca-picker-item').forEach((elItem, i) => {
+          elItem.classList.toggle('is-active', i === idx)
+          elItem.setAttribute('aria-selected', i === idx ? 'true' : 'false')
+        })
+      }
+    })
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      const idx = Number(btn.dataset.pickerIdx)
+      const chosen = items[idx]
+      if (chosen) selectAgentForDraftChat(bot, chosen)
+    })
+  })
+
+  const activeEl = listEl.querySelector('.orca-picker-item.is-active')
+  activeEl?.scrollIntoView?.({ block: 'nearest' })
+}
+
+function renderAgentPickerModal(opts = {}) {
+  const bot = findBot(state.agentPickerBotKey)
+  if (!bot || !el.agentPickerBackdrop || !el.agentPickerModal) return closeAgentPicker()
+
+  el.agentPickerBackdrop.classList.add('is-open')
+  if (opts.mountShell || !document.getElementById('agentPickerSearch')) {
+    el.agentPickerModal.innerHTML = `
+      <div class="orca-picker-search-row">
+        <span class="orca-picker-search-ico">${SVG_SEARCH_ICON}</span>
+        <input type="text" id="agentPickerSearch" class="orca-picker-search-input" value="${esc(state.agentPickerQuery)}" placeholder="搜索智能体…" autocomplete="off" spellcheck="false" />
       </div>
-      <button type="button" class="orca-btn ghost icon-only" id="btnCloseQuickChat">×</button>
-    </div>
-    <div class="orca-modal-body">
-      <div class="orca-field">
-        <label class="orca-label">标题（可选）</label>
-        <input type="text" class="orca-input" id="qncTitle" placeholder="留空则按首句自动生成标题" />
+      <div class="orca-picker-section-head">
+        <span>${esc(bot.name)} · 支线聊天</span>
       </div>
-      <div class="orca-field">
-        <label class="orca-label">首条消息</label>
-        <textarea class="orca-textarea" id="qncBody" style="min-height:92px" placeholder="输入想对 ${esc(bot.name)} 说的话… (⌘↩ 快速发送)"></textarea>
-      </div>
-    </div>
-    <div class="orca-modal-foot" style="justify-content:space-between">
-      <button type="button" class="orca-btn ghost" id="btnOpenBlankDraftChat">直接进入空白新对话页</button>
-      <div class="orca-row">
-        <button type="button" class="orca-btn" id="btnCancelQuickChat">取消</button>
-        <button type="button" class="orca-btn primary" id="btnSubmitQuickChat" ${state.quickChatSending ? 'disabled' : ''}>
-          ${state.quickChatSending ? '创建中…' : '发送并打开 ⌘↩'}
+      <div class="orca-picker-list" id="agentPickerList" role="listbox"></div>
+      <div class="orca-picker-footer">
+        <button type="button" class="orca-picker-settings-btn" id="btnAgentPickerSettings">
+          <span class="orca-picker-item-ico">${SVG_SETTINGS_ICON}</span>
+          <span>智能体设置…</span>
         </button>
       </div>
-    </div>
-  `
+    `
 
-  document.getElementById('btnCloseQuickChat')?.addEventListener('click', closeQuickNewChatModal)
-  document.getElementById('btnCancelQuickChat')?.addEventListener('click', closeQuickNewChatModal)
-  document.getElementById('btnOpenBlankDraftChat')?.addEventListener('click', () => {
-    const title = document.getElementById('qncTitle')?.value || ''
-    const body = document.getElementById('qncBody')?.value || ''
-    closeQuickNewChatModal()
-    state.draftChatTitle = title
-    state.draftChatBody = body
-    openBotChatModal(bot.key, null, 'draft-chat')
-  })
+    const searchInp = document.getElementById('agentPickerSearch')
+    searchInp?.addEventListener('input', (e) => {
+      state.agentPickerQuery = e.target.value
+      state.agentPickerActiveIdx = 0
+      renderAgentPickerListOnly(bot)
+    })
+    searchInp?.addEventListener('keydown', (e) => {
+      const items = getFilteredAgentPickerItems(bot)
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        if (items.length > 0) {
+          state.agentPickerActiveIdx = (state.agentPickerActiveIdx + 1) % items.length
+          renderAgentPickerListOnly(bot)
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        if (items.length > 0) {
+          state.agentPickerActiveIdx = (state.agentPickerActiveIdx - 1 + items.length) % items.length
+          renderAgentPickerListOnly(bot)
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault()
+        const chosen = items[state.agentPickerActiveIdx] || items[0]
+        if (chosen) selectAgentForDraftChat(bot, chosen)
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        closeAgentPicker()
+      }
+    })
 
-  const doSubmit = async () => {
-    const title = document.getElementById('qncTitle')?.value?.trim() || ''
-    const body = document.getElementById('qncBody')?.value?.trim() || ''
-    if (!body) return showToast('请输入首条消息内容')
-    await submitCreateNewBotChat(bot, title, body)
+    document.getElementById('btnAgentPickerSettings')?.addEventListener('click', (e) => {
+      e.stopPropagation()
+      closeAgentPicker()
+      openBotChatModal(bot.key, null, 'config')
+    })
+
+    requestAnimationFrame(() => searchInp?.focus())
   }
 
-  document.getElementById('btnSubmitQuickChat')?.addEventListener('click', doSubmit)
-  el.quickChatModal.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault()
-      void doSubmit()
-    }
-  })
+  renderAgentPickerListOnly(bot)
 }
 
 // ===== Delete / Hide Chat Confirmation Modal =====
@@ -4297,7 +4799,7 @@ function hideChatFromCanvas(chatId, chatTitle) {
   const next = new Set(state.layout.hiddenChatIds || [])
   next.add(chatId)
   state.layout.hiddenChatIds = Array.from(next)
-  persistLayoutDebounced()
+  persistLayoutNow()
   if (state.selectedChatId === chatId && state.chatModalBotKey) {
     const bot = findBot(state.chatModalBotKey)
     const fallback = bot?.chats?.find((c) => c.home) || bot?.chats?.find((c) => !next.has(c.id))
@@ -4639,14 +5141,14 @@ function bindEdgeDrawerEvents(edge, srcBot, dstBot) {
     if (!target) return
     ;[target.source, target.target] = [target.target, target.source]
     if (target.synced) target.syncStatus = 'modified'
-    persistLayoutDebounced()
+    persistLayoutNow()
     renderCanvas()
     const latest = buildMergedEdges().find((e) => e.id === edge.id)
     if (latest) { renderEdgeDrawerPanel(); void loadEdgeHandshakePreview(latest) }
   })
   document.getElementById('btnDeleteEdge')?.addEventListener('click', () => {
     state.layout.manualEdges = state.layout.manualEdges.filter((e) => e.id !== edge.id)
-    persistLayoutDebounced()
+    persistLayoutNow()
     selectEdge(null)
     showToast('已删除连线')
   })
@@ -4666,7 +5168,7 @@ function bindEdgeDrawerEvents(edge, srcBot, dstBot) {
       syncedAt: null,
       syncStatus: 'draft'
     })
-    persistLayoutDebounced()
+    persistLayoutNow()
     selectEdge(newId)
   })
   document.getElementById('btnConfirmHandshake')?.addEventListener('click', async () => {
@@ -5396,7 +5898,7 @@ function bindCanvasEvents() {
       else expandedHistorySet.add(bk)
       state.layout.expandedHistoryBots = Array.from(expandedHistorySet)
       applyCollisionAvoidance(bk)
-      persistLayoutDebounced()
+      persistLayoutNow()
       renderCanvas()
     })
   })
@@ -5411,7 +5913,7 @@ function bindCanvasEvents() {
       else expandedChatsSet.add(bk)
       state.layout.expandedChatsBots = Array.from(expandedChatsSet)
       applyCollisionAvoidance(bk)
-      persistLayoutDebounced()
+      persistLayoutNow()
       renderCanvas()
     })
   })
@@ -5551,7 +6053,7 @@ function completeManualWire(sourceKey, targetKey) {
     syncedAt: null,
     syncStatus: 'draft'
   })
-  persistLayoutDebounced()
+  persistLayoutNow()
   selectEdge(newId)
   showToast('已建立连线，请在右侧编辑描述并确认通知双方 Bot')
 }
@@ -5593,7 +6095,7 @@ el.chatModalBackdrop.addEventListener('mousedown', (e) => {
   if (e.target === el.chatModalBackdrop) closeChatModal()
 })
 el.chatModalBackdrop.addEventListener('dragover', (e) => {
-  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker')) return
+  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker' && state.chatModalView !== 'draft-chat')) return
   const hasFiles = Array.from(e.dataTransfer?.types || []).includes('Files')
   if (!hasFiles) return
   e.preventDefault()
@@ -5606,7 +6108,7 @@ el.chatModalBackdrop.addEventListener('dragleave', (e) => {
   }
 })
 el.chatModalBackdrop.addEventListener('drop', (e) => {
-  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker')) return
+  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker' && state.chatModalView !== 'draft-chat')) return
   e.preventDefault()
   e.stopPropagation()
   document.getElementById('composerDropZone')?.classList.remove('is-drop-active')
@@ -5615,8 +6117,8 @@ el.chatModalBackdrop.addEventListener('drop', (e) => {
   }
 })
 window.addEventListener('paste', (e) => {
-  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker')) return
-  if (state.createModalOpen || state.quickChatBotKey || state.deleteChatTarget || state.needsModalBotKey) return
+  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker' && state.chatModalView !== 'draft-chat')) return
+  if (state.createModalOpen || state.agentPickerBotKey || state.deleteChatTarget || state.needsModalBotKey) return
   const items = Array.from(e.clipboardData?.items || [])
   const files = items.filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean)
   if (files.length > 0) {
@@ -5628,8 +6130,8 @@ window.addEventListener('paste', (e) => {
 el.createBotModalBackdrop.addEventListener('mousedown', (e) => {
   if (e.target === el.createBotModalBackdrop) closeCreateBotModal()
 })
-el.quickChatModalBackdrop.addEventListener('mousedown', (e) => {
-  if (e.target === el.quickChatModalBackdrop) closeQuickNewChatModal()
+el.agentPickerBackdrop?.addEventListener('mousedown', (e) => {
+  if (e.target === el.agentPickerBackdrop) closeAgentPicker()
 })
 el.deleteChatModalBackdrop.addEventListener('mousedown', (e) => {
   if (e.target === el.deleteChatModalBackdrop) closeDeleteChatModal()
@@ -5742,11 +6244,24 @@ window.addEventListener('mouseup', () => {
         applyCollisionAvoidance(d.key)
       }
       renderCanvas()
-      persistLayoutDebounced()
+      persistLayoutNow()
     }
   } else if ((d.kind === 'group-move' || d.kind === 'group-resize') && d.moved) {
-    persistLayoutDebounced()
+    persistLayoutNow()
   }
+})
+
+// Guarantee pending layout adjustments flush immediately on tab hide / reload / close
+window.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && state.saveTimer) {
+    persistLayoutNow()
+  }
+})
+window.addEventListener('pagehide', () => {
+  if (state.saveTimer) persistLayoutNow()
+})
+window.addEventListener('beforeunload', () => {
+  if (state.saveTimer) persistLayoutNow()
 })
 
 // Silky native macOS Trackpad support
@@ -5805,7 +6320,7 @@ window.addEventListener('keydown', (e) => {
     if (state.lightboxOpen) return closeImageLightbox()
     if (state.contextMenuOpen) return closeContextMenu()
     if (state.moreMenuOpen) return setMoreMenu(false)
-    if (state.quickChatBotKey) return closeQuickNewChatModal()
+    if (state.agentPickerBotKey) return closeAgentPicker()
     if (state.deleteChatTarget) return closeDeleteChatModal()
     if (state.createModalOpen) return closeCreateBotModal()
     if (state.needsModalBotKey) return closeNeedsYouModal()
@@ -5815,11 +6330,11 @@ window.addEventListener('keydown', (e) => {
     return
   }
 
-  // Focused Bot Quick New Chat shortcut: `N`, `Mod+N`, or `Mod+Shift+N`
+  // Focused Bot Native New Chat Agent Picker shortcut: `N`, `Mod+N`, or `Mod+Shift+N`
   if (
     !isTypingTarget(e.target) &&
     !state.createModalOpen &&
-    !state.quickChatBotKey &&
+    !state.agentPickerBotKey &&
     !state.deleteChatTarget &&
     !e.altKey &&
     e.key.toLowerCase() === 'n'
@@ -5828,16 +6343,7 @@ window.addEventListener('keydown', (e) => {
     if (targetBotKey && findBot(targetBotKey)) {
       e.preventDefault()
       e.stopPropagation()
-      if (state.chatModalBotKey === targetBotKey) {
-        stopChatPolling()
-        state.chatModalView = 'draft-chat'
-        state.draftChatTitle = ''
-        state.draftChatBody = ''
-        renderChatModal()
-        requestAnimationFrame(() => document.getElementById('chatComposerInput')?.focus())
-      } else {
-        openQuickNewChatModal(targetBotKey)
-      }
+      openAgentPicker(targetBotKey)
       return
     }
   }
@@ -5869,24 +6375,6 @@ window.addEventListener('keyup', (e) => {
 })
 
 // ===== Toolbar & Popover Actions =====
-function runAutoLayoutAction() {
-  const { expandedHistorySet, expandedChatsSet, hiddenChatIdsSet } = getExpandedSets()
-  const { positions } = computeAutoLayout(
-    state.snapshot?.bots || [],
-    state.layout.nodeDomains,
-    expandedHistorySet,
-    state.settings.showSettledWorkers,
-    state.viewStyle,
-    expandedChatsSet,
-    hiddenChatIdsSet
-  )
-  state.layout.positions = positions
-  persistLayoutDebounced()
-  renderCanvas()
-  fitToView()
-  showToast('已动态整理为紧凑无碰撞布局')
-}
-
 el.btnToggleStyle?.addEventListener('click', () => {
   setViewStyle(state.viewStyle === 'card' ? 'avatar' : 'card')
 })
@@ -5928,7 +6416,7 @@ document.getElementById('btnAddGroup').addEventListener('click', () => {
     height: 260,
     color: '#737373'
   })
-  persistLayoutDebounced()
+  persistLayoutNow()
   renderCanvas()
 })
 
@@ -5937,7 +6425,6 @@ document.getElementById('btnToggleZones')?.addEventListener('click', () => {
   renderCanvas()
 })
 
-document.getElementById('btnAutoLayout').addEventListener('click', runAutoLayoutAction)
 document.getElementById('btnFit').addEventListener('click', fitToView)
 
 document.getElementById('btnTheme').addEventListener('click', () => {
@@ -5969,7 +6456,7 @@ el.importFileInput.addEventListener('change', async (e) => {
   if (!file) return
   try {
     state.layout = normalizeScene(JSON.parse(await file.text()))
-    persistLayoutDebounced()
+    persistLayoutNow()
     renderCanvas()
     fitToView()
     showToast('已导入拓扑布局')
@@ -6026,8 +6513,9 @@ function exposeDebugApi() {
     openWorkerInModal,
     openSubagentInModal,
     closeChatModal,
-    openQuickNewChatModal,
-    closeQuickNewChatModal,
+    openAgentPicker,
+    closeAgentPicker,
+    selectAgentForDraftChat,
     openDeleteChatModal,
     closeDeleteChatModal,
     openNeedsYouModal,
@@ -6055,7 +6543,7 @@ function exposeDebugApi() {
     setFocusedBot,
     applyTheme,
     setViewStyle,
-    runAutoLayoutAction,
+    persistLayoutNow,
     fitToView,
     simulateDragBot: (botKey, targetX, targetY) => {
       const before = {}
@@ -6114,11 +6602,13 @@ async function init() {
       state.docSession = await startDocumentSession()
       if (state.docSession) {
         state.docSession.onReplace((outsideScene) => {
-          if (!state.demoMode && outsideScene) {
-            state.layout = normalizeScene(outsideScene)
-            state.liveLayout = state.layout
-            renderCanvas()
-          }
+          if (state.demoMode || !outsideScene || state.drag) return
+          const normalized = normalizeScene(outsideScene)
+          // Ignore stale echoes that are not newer than our local layout
+          if (normalized.updatedAt <= (state.layout.updatedAt || 0)) return
+          state.layout = normalized
+          state.liveLayout = normalized
+          renderCanvas()
         })
       }
     } catch { /* optional */ }
@@ -6142,8 +6632,13 @@ async function init() {
       }
     })
     window.orca.plugin.on('swarm.layoutUpdated', (layout) => {
-      state.liveLayout = normalizeScene(layout)
-      if (!state.demoMode) { state.layout = state.liveLayout; renderCanvas() }
+      if (state.demoMode || state.drag) return
+      const normalized = normalizeScene(layout)
+      // Ignore stale self-echoes so freshly dragged coordinates are never reverted
+      if (normalized.updatedAt <= (state.layout.updatedAt || 0)) return
+      state.liveLayout = normalized
+      state.layout = normalized
+      renderCanvas()
     })
     window.orca.plugin.on('swarm.settingsUpdated', (settings) => {
       state.settings = settings
@@ -6168,9 +6663,25 @@ async function init() {
       state.liveSnapshot = boot.snapshot
       const docVal = state.docSession?.value ? normalizeScene(state.docSession.value) : createDefaultScene()
       const globalVal = normalizeScene(boot.layout)
-      state.liveLayout = globalVal.updatedAt >= docVal.updatedAt ? globalVal : docVal
+      const docHasPos = Object.keys(docVal.positions || {}).length > 0
+      const globalHasPos = Object.keys(globalVal.positions || {}).length > 0
+      let pickedLayout = globalVal
+      if (docHasPos && !globalHasPos) {
+        pickedLayout = docVal
+      } else if (globalHasPos && !docHasPos) {
+        pickedLayout = globalVal
+      } else {
+        pickedLayout = globalVal.updatedAt >= docVal.updatedAt ? globalVal : docVal
+      }
+      state.liveLayout = pickedLayout
       state.snapshot = state.liveSnapshot
       state.layout = state.liveLayout
+      // Keep docSession and worker storage/disk reconciled when one side was ahead
+      if (pickedLayout === globalVal && globalVal.updatedAt > docVal.updatedAt && state.docSession) {
+        try { state.docSession.change(globalVal) } catch { /* read-only */ }
+      } else if (pickedLayout === docVal && docVal.updatedAt > globalVal.updatedAt) {
+        flushLayoutToWorkerNow()
+      }
       state.viewStyle = state.layout.viewStyle === 'avatar' ? 'avatar' : 'card'
       applyTheme(state.settings.defaultThemeMode || 'orca')
       renderCanvas()
