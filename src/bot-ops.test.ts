@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { spawn } from 'node:child_process'
 import * as fsp from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -6,6 +7,8 @@ import { assert, describe, test } from 'orca/testing'
 import {
   answerNeedsYouItem,
   buildBilateralEdgeMessages,
+  buildRemoteAttachmentWriterScript,
+  buildRemoteImageReaderScript,
   computeLiveToolStats,
   createBotChat,
   createBotViaOfficialCli,
@@ -657,6 +660,57 @@ describe('bot-ops: bilateral handshake, bot CRUD, chat, and computer-use fallbac
       assert.ok(remoteRes.path?.includes('1002-'))
     } finally {
       await fsp.rm(tmpUploadDir, { recursive: true, force: true })
+    }
+  })
+
+  test('python3 stdin remote writer & reader scripts round-trip binary PNG payloads without shell parsing issues', async () => {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'bots-swarm-py-'))
+    const sampleBytes = new Uint8Array(12_288)
+    // Valid PNG header + deterministic binary content
+    sampleBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
+    for (let i = 8; i < sampleBytes.length; i++) sampleBytes[i] = (i * 31) & 0xff
+
+    const runPyStdin = (script: string): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+      new Promise((resolve, reject) => {
+        const child = spawn('/usr/bin/python3', ['-'], { stdio: ['pipe', 'pipe', 'pipe'] })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (c) => {
+          stdout += typeof c === 'string' ? c : Buffer.from(c).toString('utf8')
+        })
+        child.stderr.on('data', (c) => {
+          stderr += typeof c === 'string' ? c : Buffer.from(c).toString('utf8')
+        })
+        child.on('error', reject)
+        child.on('close', (code) => resolve({ code, stdout, stderr }))
+        child.stdin.write(script)
+        child.stdin.end()
+      })
+
+    try {
+      const writeScript = buildRemoteAttachmentWriterScript('170000-shot_(1)_测试.png', sampleBytes, tmpDir)
+      const wRes = await runPyStdin(writeScript)
+      assert.equal(wRes.code, 0, `Expected writer exit 0, got ${wRes.code}: ${wRes.stderr}`)
+      const writtenPath = wRes.stdout.trim()
+      assert.ok(writtenPath.startsWith(tmpDir))
+
+      const readScript = buildRemoteImageReaderScript(writtenPath, 5 * 1024 * 1024)
+      const rRes = await runPyStdin(readScript)
+      assert.equal(rRes.code, 0, `Expected reader exit 0, got ${rRes.code}: ${rRes.stderr}`)
+      const decoded = Buffer.from(rRes.stdout.trim(), 'base64')
+      assert.equal(decoded.length, sampleBytes.length)
+      assert.equal(decoded[0], 0x89)
+      assert.equal(decoded[100], sampleBytes[100])
+
+      // Missing file returns exit 2
+      const missRes = await runPyStdin(buildRemoteImageReaderScript(path.join(tmpDir, 'nope.png'), 1024))
+      assert.equal(missRes.code, 2)
+
+      // Oversized file returns exit 3
+      const bigRes = await runPyStdin(buildRemoteImageReaderScript(writtenPath, 1024))
+      assert.equal(bigRes.code, 3)
+    } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true })
     }
   })
 

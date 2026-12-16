@@ -286,13 +286,14 @@ export function buildDemoBundle() {
     makeIdleBot('next-pos', 'next position', '1002', '1002', 'mascot:O1', 'FDE 机会筛选与简历持续打磨', 55),
     makeIdleBot('insight', 'fanruan insight', '1002', '1002', 'mascot:B2', '组织演变与个人职业路径洞察', 90),
     makeIdleBot('chat-1002', '1002 随便聊聊', '1002', '1002', 'mascot:C1', '日常多模态数据分析与临时调度', 18, {
-      totalChatCount: 5,
+      totalChatCount: 6,
       chats: [
         { id: 'demo-chat-1002-home', title: 'Home', home: true, closed: false, lastActivityAt: now - 600_000, lastAsked: null, lastSaid: null, state: 'idle', needsYouCount: 0 },
         { id: 'demo-chat-1002-design', title: 'Orca Bot Visualization Plugin Design', home: false, closed: false, lastActivityAt: now - 20_000, lastAsked: 'v4 交互升级', lastSaid: '已启动开发 Worker', state: 'working', needsYouCount: 0 },
         { id: 'demo-chat-1002-echo', title: '解释 Echo 和 Delta 含义', home: false, closed: false, lastActivityAt: now - 1_200_000, lastAsked: null, lastSaid: null, state: 'done', needsYouCount: 0 },
         { id: 'demo-chat-1002-self', title: '探讨成为更好的自己上瘾', home: false, closed: false, lastActivityAt: now - 2_400_000, lastAsked: null, lastSaid: null, state: 'done', needsYouCount: 0 },
-        { id: 'demo-chat-1002-old', title: '周报数据底稿整理', home: false, closed: false, lastActivityAt: now - 5_400_000, lastAsked: null, lastSaid: null, state: 'done', needsYouCount: 0 }
+        { id: 'demo-chat-1002-old', title: '周报数据底稿整理', home: false, closed: false, lastActivityAt: now - 5_400_000, lastAsked: null, lastSaid: null, state: 'done', needsYouCount: 0 },
+        { id: 'demo-chat-1002-archive', title: 'Q4 指标口径核对', home: false, closed: false, lastActivityAt: now - 8_400_000, lastAsked: null, lastSaid: null, state: 'done', needsYouCount: 0 }
       ]
     }),
     makeIdleBot('fy', 'FY', '1002', '1002', 'mascot:D2', '个人专项辅助（已暂停）', 240, {

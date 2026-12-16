@@ -44,8 +44,19 @@ function basenameOfPath(p) {
   return parts[parts.length - 1] || p
 }
 
-function renderLocalImageCard(absPath, altLabel = '') {
+/**
+ * @param {string} absPath
+ * @param {string} [altLabel]
+ * @param {{ resolveLocalImage?: (absPath: string) => string | null } | null} [options]
+ */
+function renderLocalImageCard(absPath, altLabel = '', options = undefined) {
   const caption = (altLabel || '').trim() || basenameOfPath(absPath)
+  const resolved = typeof options?.resolveLocalImage === 'function' ? options.resolveLocalImage(absPath) : null
+  if (resolved && (isSafeImageDataUrl(resolved) || isSafeExternalUrl(resolved))) {
+    const safeSrc = escapeHtml(resolved)
+    const safeAlt = escapeHtml(caption)
+    return `<figure class="orca-md-img-card"><img class="orca-md-img" src="${safeSrc}" alt="${safeAlt}" data-lightbox-src="${safeSrc}" data-lightbox-cap="${safeAlt}" /><figcaption class="orca-md-img-cap" title="${escapeHtml(absPath)}">${safeAlt}</figcaption></figure>`
+  }
   return `<figure class="orca-md-img-card is-loading" data-local-img-path="${escapeHtml(absPath)}" data-img-alt="${escapeHtml(caption)}"><div class="orca-md-img-placeholder">🖼 正在加载图片…</div><figcaption class="orca-md-img-cap" title="${escapeHtml(absPath)}">${escapeHtml(caption)}</figcaption></figure>`
 }
 
@@ -56,7 +67,11 @@ function renderDirectImageCard(src, altLabel = '') {
   return `<figure class="orca-md-img-card"><img class="orca-md-img" src="${safeSrc}" alt="${safeAlt}" loading="lazy" data-lightbox-src="${safeSrc}" data-lightbox-cap="${safeAlt}" />${caption ? `<figcaption class="orca-md-img-cap">${safeAlt}</figcaption>` : ''}</figure>`
 }
 
-export function formatInline(rawText) {
+/**
+ * @param {string} rawText
+ * @param {{ resolveLocalImage?: (absPath: string) => string | null } | null} [options]
+ */
+export function formatInline(rawText, options = undefined) {
   const src = String(rawText ?? '')
   // 1. Extract inline code spans first so inner markdown/HTML is untouched
   const codeSpans = []
@@ -73,7 +88,7 @@ export function formatInline(rawText) {
       const idx = mediaTokens.length
       const localPath = extractLocalImagePath(rawHref)
       if (localPath) {
-        mediaTokens.push(renderLocalImageCard(localPath, alt))
+        mediaTokens.push(renderLocalImageCard(localPath, alt, options))
       } else if (isSafeExternalUrl(rawHref) || isSafeImageDataUrl(rawHref)) {
         mediaTokens.push(renderDirectImageCard(rawHref, alt))
       } else {
@@ -86,7 +101,7 @@ export function formatInline(rawText) {
       const idx = mediaTokens.length
       const localPath = extractLocalImagePath(rawPath.trim())
       if (localPath) {
-        mediaTokens.push(renderLocalImageCard(localPath))
+        mediaTokens.push(renderLocalImageCard(localPath, '', options))
       } else {
         mediaTokens.push(`<span class="orca-md-img-pill">🖼 ${escapeHtml(rawPath.trim())}</span>`)
       }
@@ -115,7 +130,7 @@ export function formatInline(rawText) {
       const safeLabel = formatEmphasis(escapeHtml(label))
       const localImg = extractLocalImagePath(href)
       if (localImg) {
-        linkTokens.push(renderLocalImageCard(localImg, label))
+        linkTokens.push(renderLocalImageCard(localImg, label, options))
       } else if (isSafeExternalUrl(href)) {
         linkTokens.push(
           `<a class="orca-md-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`
@@ -222,7 +237,7 @@ function parseListLine(rawLine) {
   return null
 }
 
-function renderListBlock(lines, startIdx) {
+function renderListBlock(lines, startIdx, options = undefined) {
   const html = []
   const stack = [] // Array<{ tag: 'ul'|'ol', indent: number }>
   let i = startIdx
@@ -264,10 +279,10 @@ function renderListBlock(lines, startIdx) {
 
     if (parsed.isTask) {
       html.push(
-        `<li class="orca-md-task-item"><span class="orca-md-checkbox ${parsed.checked ? 'is-checked' : ''}" aria-hidden="true">${parsed.checked ? '✓' : ''}</span><span>${formatInline(parsed.text)}</span>`
+        `<li class="orca-md-task-item"><span class="orca-md-checkbox ${parsed.checked ? 'is-checked' : ''}" aria-hidden="true">${parsed.checked ? '✓' : ''}</span><span>${formatInline(parsed.text, options)}</span>`
       )
     } else {
-      html.push(`<li>${formatInline(parsed.text)}`)
+      html.push(`<li>${formatInline(parsed.text, options)}`)
     }
     i++
   }
@@ -276,7 +291,11 @@ function renderListBlock(lines, startIdx) {
   return { html: html.join(''), nextIdx: i }
 }
 
-export function renderMarkdown(rawText) {
+/**
+ * @param {string} rawText
+ * @param {{ resolveLocalImage?: (absPath: string) => string | null } | null} [options]
+ */
+export function renderMarkdown(rawText, options = undefined) {
   const src = String(rawText ?? '').replace(/\r\n/g, '\n')
   if (!src.trim()) return '<p></p>'
 
@@ -322,7 +341,7 @@ export function renderMarkdown(rawText) {
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/)
     if (headingMatch) {
       const level = headingMatch[1].length
-      out.push(`<h${level} class="orca-md-h${level}">${formatInline(headingMatch[2].trim())}</h${level}>`)
+      out.push(`<h${level} class="orca-md-h${level}">${formatInline(headingMatch[2].trim(), options)}</h${level}>`)
       i++
       continue
     }
@@ -341,7 +360,7 @@ export function renderMarkdown(rawText) {
         quoteLines.push(lines[i].trim().replace(/^>\s?/, ''))
         i++
       }
-      out.push(`<blockquote class="orca-md-quote">${renderMarkdown(quoteLines.join('\n'))}</blockquote>`)
+      out.push(`<blockquote class="orca-md-quote">${renderMarkdown(quoteLines.join('\n'), options)}</blockquote>`)
       continue
     }
 
@@ -358,12 +377,12 @@ export function renderMarkdown(rawText) {
         i++
       }
       const headCells = headers
-        .map((h, idx) => `<th style="text-align:${aligns[idx] || 'left'}">${formatInline(h)}</th>`)
+        .map((h, idx) => `<th style="text-align:${aligns[idx] || 'left'}">${formatInline(h, options)}</th>`)
         .join('')
       const bodyHtml = bodyRows
         .map((row) => {
           const cells = headers
-            .map((_, idx) => `<td style="text-align:${aligns[idx] || 'left'}">${formatInline(row[idx] ?? '')}</td>`)
+            .map((_, idx) => `<td style="text-align:${aligns[idx] || 'left'}">${formatInline(row[idx] ?? '', options)}</td>`)
             .join('')
           return `<tr>${cells}</tr>`
         })
@@ -376,7 +395,7 @@ export function renderMarkdown(rawText) {
 
     // Lists (unordered, ordered, nested, task lists)
     if (parseListLine(line)) {
-      const { html, nextIdx } = renderListBlock(lines, i)
+      const { html, nextIdx } = renderListBlock(lines, i, options)
       out.push(html)
       i = nextIdx
       continue
@@ -385,7 +404,7 @@ export function renderMarkdown(rawText) {
     // Standalone local image path line (e.g. `/tmp/v5-1.png` or `file:///tmp/v5-1.png`)
     const standaloneImg = !trimmed.includes(' ') ? extractLocalImagePath(trimmed) : null
     if (standaloneImg) {
-      out.push(renderLocalImageCard(standaloneImg))
+      out.push(renderLocalImageCard(standaloneImg, '', options))
       i++
       continue
     }
@@ -406,7 +425,7 @@ export function renderMarkdown(rawText) {
       ) {
         break
       }
-      paraLines.push(formatInline(ct))
+      paraLines.push(formatInline(ct, options))
       i++
     }
     if (paraLines.length > 0) {

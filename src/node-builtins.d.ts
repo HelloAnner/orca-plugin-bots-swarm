@@ -90,8 +90,13 @@ declare module 'node:child_process' {
     killSignal?: string
   }
   export interface SpawnChildProcess {
-    stdin: { write(data: string): void; end(): void }
+    stdin: {
+      write(data: string): void
+      end(): void
+      on?(event: 'error', listener: (err: Error) => void): void
+    }
     stdout: { on(event: 'data', listener: (chunk: Uint8Array | string) => void): void }
+    stderr: { on(event: 'data', listener: (chunk: Uint8Array | string) => void): void }
     on(event: 'error', listener: (err: Error) => void): void
     on(event: 'close', listener: (code: number | null) => void): void
     kill(signal?: string): boolean

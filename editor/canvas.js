@@ -133,10 +133,19 @@ const state = {
   workerHistory: null,
   workerLoading: false,
   workerSending: false,
+  chatCache: {}, // `${env}::${chatId}` -> AgentChatHistoryResult (0ms SWR cache)
+  workerCache: {}, // `${workerId}` -> WorkerChatHistoryResult (0ms SWR cache)
+  modalMountKey: null, // currently mounted 3-part shell key
+  lastStreamSignature: null,
+  lastHeaderSignature: null,
+  lastRunningPillSignature: null,
+  optimisticPending: null, // { targetKey, text, mediaPreviews, fileNames, startedAtMs }
+  hasUnreadBelow: false,
   imageCache: {}, // `${env}::${path}` or `${path}` -> dataUrl
   pendingAttachments: [], // Array<{ id, fileName, mimeType, sizeBytes, isImage, dataBase64, previewUrl }>
   lightboxOpen: false,
   chatPollTimer: null,
+  chatPollInFlight: false,
   elapsedTicker: null,
 
   botFiles: null,
@@ -425,7 +434,10 @@ async function fetchMissingAvatars(bots) {
     if (res?.avatars && Object.keys(res.avatars).length > 0) {
       Object.assign(state.avatarCache, res.avatars)
       renderCanvas()
-      if (state.chatModalBotKey) renderChatModal()
+      if (state.chatModalBotKey) {
+        const openBot = findBot(state.chatModalBotKey)
+        if (openBot) patchChatModalHeader(openBot)
+      }
     }
   } catch { /* non-fatal */ }
 }
@@ -1021,37 +1033,28 @@ function renderCanvas() {
       `)
     }
 
-    // Tier 2: Chat Chips (Home pinned + recent unclosed chats)
+    // Tier 2: Non-Home Chat Chips (Home is opened directly by clicking the Bot card)
     const { visibleChats } = getVisibleChatsForBot(bot, expandedChatsSet, hiddenChatIdsSet)
     const activeWorkerChatIds = new Set(
       (bot.workers || []).filter((w) => w.isActive && w.chatId).map((w) => w.chatId)
     )
     for (const chat of visibleChats) {
+      if (chat.home) continue
       const cp = chatPositions[`${bot.key}::${chat.id}`]
       if (!cp) continue
       const isLive = chat.state === 'working' || activeWorkerChatIds.has(chat.id)
       const isNeeds = (chat.needsYouCount || 0) > 0 || chat.state === 'blocked'
       const isChatSelected = state.chatModalBotKey === bot.key && state.selectedChatId === chat.id && state.chatModalView === 'chat'
-      const leadIcon = chat.home
-        ? `<span class="orca-chat-home-ico" title="主聊天 (Home)">${SVG_HOME_ICON}</span>`
-        : `<span class="orca-chat-status-dot ${isNeeds ? 'is-needs' : isLive ? 'is-live' : ''}"></span>`
-      const homeStatusDot =
-        chat.home && (isLive || isNeeds)
-          ? `<span class="orca-chat-status-dot ${isNeeds ? 'is-needs' : 'is-live'}"></span>`
-          : ''
-      // Home chat is protected and never shows a delete button!
-      const delBtn = chat.home
-        ? ''
-        : `<button type="button" class="orca-chat-del-btn" data-del-chat-bot="${esc(bot.key)}" data-del-chat-id="${esc(chat.id)}" title="删除或隐藏此聊天">×</button>`
+      const leadIcon = `<span class="orca-chat-status-dot ${isNeeds ? 'is-needs' : isLive ? 'is-live' : ''}"></span>`
+      const delBtn = `<button type="button" class="orca-chat-del-btn" data-del-chat-bot="${esc(bot.key)}" data-del-chat-id="${esc(chat.id)}" title="删除或隐藏此聊天">×</button>`
 
       nodeParts.push(`
-        <div class="orca-chat-chip ${chat.home ? 'is-home' : ''} ${isLive ? 'is-live' : ''} ${isNeeds ? 'is-needs' : ''} ${isChatSelected ? 'is-selected' : ''}"
+        <div class="orca-chat-chip ${isLive ? 'is-live' : ''} ${isNeeds ? 'is-needs' : ''} ${isChatSelected ? 'is-selected' : ''}"
           data-chat-bot="${esc(bot.key)}"
           data-chat-id="${esc(chat.id)}"
           style="left:${cp.x}px;top:${cp.y}px"
-          title="${esc(chat.home ? `主聊天 · ${chat.title}` : chat.title)}">
+          title="${esc(chat.title)}">
           ${leadIcon}
-          ${homeStatusDot}
           <span class="orca-chat-chip-title">${esc(chat.title)}</span>
           ${delBtn}
         </div>
@@ -1223,15 +1226,15 @@ function openBotContextMenu(botKey, clientX, clientY) {
   setFocusedBot(bot.key)
   showContextMenu(clientX, clientY, `${bot.name} · ${bot.host}`, [
     {
+      icon: SVG_HOME_ICON,
+      label: '打开主对话 (Home)',
+      action: () => openBotChatModal(bot.key)
+    },
+    {
       icon: '＋',
       label: '新建聊天',
       kbd: 'N',
       action: () => openQuickNewChatModal(bot.key)
-    },
-    {
-      icon: '💬',
-      label: '打开对话',
-      action: () => openBotChatModal(bot.key)
     },
     {
       icon: '↗',
@@ -1348,6 +1351,7 @@ function stopChatPolling() {
     clearInterval(state.chatPollTimer)
     state.chatPollTimer = null
   }
+  state.chatPollInFlight = false
   if (state.elapsedTicker) {
     clearInterval(state.elapsedTicker)
     state.elapsedTicker = null
@@ -1379,11 +1383,17 @@ function syncComposerActionButtons() {
   const sendBtn = document.getElementById('btnSendChat') || document.getElementById('btnSendWorkerMsg')
   const stopBtn = document.getElementById('btnStopSession')
   if (!sendBtn || !stopBtn) return
-  const inp = document.getElementById('chatComposerInput') || document.getElementById('workerComposerInput')
+  const inp = document.getElementById('chatComposerInput')
   const hasContent = Boolean((inp?.value || '').trim()) || state.pendingAttachments.length > 0
-  const showStop = stopBtn.dataset.canStop === '1' && !hasContent
+  const isBusy = state.chatSending || state.workerSending
+  const showStop = stopBtn.dataset.canStop === '1' && !hasContent && !isBusy
   stopBtn.style.display = showStop ? 'inline-flex' : 'none'
   sendBtn.style.display = showStop ? 'none' : 'inline-flex'
+  if (state.chatModalView === 'chat') {
+    sendBtn.disabled = !state.selectedChatId || state.chatSending
+  } else if (state.chatModalView === 'worker') {
+    sendBtn.disabled = state.workerSending
+  }
 }
 
 function closeChatModal() {
@@ -1394,6 +1404,14 @@ function closeChatModal() {
   state.workerHistory = null
   state.workerLoading = false
   state.workerSending = false
+  state.chatLoading = false
+  state.chatSending = false
+  state.modalMountKey = null
+  state.lastStreamSignature = null
+  state.lastHeaderSignature = null
+  state.lastRunningPillSignature = null
+  state.optimisticPending = null
+  state.hasUnreadBelow = false
   state.pendingAttachments = []
   el.chatModalBackdrop.classList.remove('is-open')
   renderCanvas()
@@ -1419,6 +1437,129 @@ function fmtFileSize(bytes) {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function estimateBase64Bytes(b64) {
+  if (!b64) return 0
+  const clean = b64.replace(/\s+/g, '')
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((clean.length * 3) / 4) - padding)
+}
+
+function replaceFileExt(fileName, newExt) {
+  const idx = fileName.lastIndexOf('.')
+  if (idx > 0) return `${fileName.slice(0, idx)}${newExt}`
+  return `${fileName}${newExt}`
+}
+
+const MAX_IPC_IMAGE_BYTES = 480 * 1024 // 480 KB -> safely under Orca 1 MiB IPC JSON frame limit after base64
+const MAX_IPC_IMAGE_DIM = 1920
+const MAX_NON_IMAGE_BYTES = 700 * 1024 // 700 KB -> ~933 KB base64 safely under 1 MiB IPC limit
+
+function loadImageElementFromDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('无法解码图片内容'))
+    img.src = dataUrl
+  })
+}
+
+async function compressImageDataUrlIfNeeded(dataUrl, fileName, mimeType) {
+  const commaIdx = dataUrl.indexOf(',')
+  const origB64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl
+  const origBytes = estimateBase64Bytes(origB64)
+  const isAnimatedOrVector =
+    /image\/(gif|svg\+xml)/i.test(mimeType || '') || /\.(gif|svg)$/i.test(fileName || '')
+  if (isAnimatedOrVector) {
+    return {
+      dataUrl,
+      dataBase64: origB64,
+      fileName,
+      mimeType: mimeType || 'image/png',
+      sizeBytes: origBytes,
+      compressed: false
+    }
+  }
+
+  const img = await loadImageElementFromDataUrl(dataUrl)
+  const natW = img.naturalWidth || img.width || 0
+  const natH = img.naturalHeight || img.height || 0
+  const needsResize = natW > MAX_IPC_IMAGE_DIM || natH > MAX_IPC_IMAGE_DIM
+  const needsCompress = origBytes > MAX_IPC_IMAGE_BYTES || needsResize
+
+  if (!needsCompress || natW === 0 || natH === 0) {
+    return {
+      dataUrl,
+      dataBase64: origB64,
+      fileName,
+      mimeType: mimeType || 'image/png',
+      sizeBytes: origBytes,
+      compressed: false
+    }
+  }
+
+  let scale = Math.min(1, MAX_IPC_IMAGE_DIM / Math.max(natW, natH))
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    return {
+      dataUrl,
+      dataBase64: origB64,
+      fileName,
+      mimeType: mimeType || 'image/png',
+      sizeBytes: origBytes,
+      compressed: false
+    }
+  }
+
+  const encodeCandidate = (targetScale, format, quality) => {
+    const w = Math.max(1, Math.round(natW * targetScale))
+    const h = Math.max(1, Math.round(natH * targetScale))
+    canvas.width = w
+    canvas.height = h
+    if (format === 'image/jpeg') {
+      ctx.fillStyle = '#ffffff'
+      ctx.fillRect(0, 0, w, h)
+    } else {
+      ctx.clearRect(0, 0, w, h)
+    }
+    ctx.drawImage(img, 0, 0, w, h)
+    const outUrl = canvas.toDataURL(format, quality)
+    const ci = outUrl.indexOf(',')
+    const b64 = ci >= 0 ? outUrl.slice(ci + 1) : ''
+    const actualMime = outUrl.slice(5, outUrl.indexOf(';')) || format
+    return { outUrl, b64, bytes: estimateBase64Bytes(b64), mime: actualMime }
+  }
+
+  // Prefer WebP when supported (smaller + preserves alpha), fall back to JPEG
+  let preferredFmt = 'image/jpeg'
+  try {
+    const probe = encodeCandidate(scale, 'image/webp', 0.88)
+    if (probe.mime === 'image/webp' && probe.bytes > 0) preferredFmt = 'image/webp'
+  } catch { /* fallback to jpeg */ }
+
+  let best = encodeCandidate(scale, preferredFmt, 0.88)
+  const qualities = [0.8, 0.72, 0.62, 0.52]
+  for (const q of qualities) {
+    if (best.bytes <= MAX_IPC_IMAGE_BYTES) break
+    best = encodeCandidate(scale, preferredFmt, q)
+  }
+  // If still above 480 KB (e.g. very noisy 1920px photo), step down resolution gracefully
+  while (best.bytes > MAX_IPC_IMAGE_BYTES && scale > 0.35) {
+    scale *= 0.78
+    best = encodeCandidate(scale, 'image/jpeg', 0.78)
+  }
+
+  const outExt = best.mime === 'image/webp' ? '.webp' : '.jpg'
+  return {
+    dataUrl: best.outUrl,
+    dataBase64: best.b64,
+    fileName: replaceFileExt(fileName, outExt),
+    mimeType: best.mime,
+    sizeBytes: best.bytes,
+    compressed: true
+  }
 }
 
 function renderPendingAttachmentsInner() {
@@ -1476,38 +1617,77 @@ function patchAttachmentStripUI() {
 function addFilesAsPendingAttachments(fileList) {
   const files = Array.from(fileList || [])
   if (files.length === 0) return
-  const MAX_BYTES = 8 * 1024 * 1024
+  const MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024
   for (const file of files) {
-    if (file.size > MAX_BYTES) {
-      showToast(`「${file.name}」超过 8 MiB 限制，已跳过`)
+    if (!file) continue
+    const fallbackName = file.name || `pasted-${Date.now()}.png`
+    const isImage = /^image\//i.test(file.type) || /\.(png|jpe?g|webp|gif|svg)$/i.test(fallbackName)
+    if (isImage && file.size > MAX_RAW_IMAGE_BYTES) {
+      showToast(`图片「${fallbackName}」超过 20 MiB 上限，已跳过`, 3600)
       continue
     }
-    const isImage = /^image\//i.test(file.type) || /\.(png|jpe?g|webp|gif|svg)$/i.test(file.name)
-    const fallbackName = file.name || `pasted-${Date.now()}.png`
+    if (!isImage && file.size > MAX_NON_IMAGE_BYTES) {
+      showToast(`文件「${fallbackName}」超过 700 KB 单次传输限制 (${fmtFileSize(file.size)})`, 4000)
+      continue
+    }
+
     const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : ''
-      const commaIdx = dataUrl.indexOf(',')
-      const dataBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl
-      state.pendingAttachments.push({
-        id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        fileName: fallbackName,
-        mimeType: file.type || (isImage ? 'image/png' : 'application/octet-stream'),
-        sizeBytes: file.size || 0,
-        isImage,
-        dataBase64,
-        previewUrl: isImage ? dataUrl : null
-      })
-      patchAttachmentStripUI()
+    reader.onerror = () => {
+      showToast(`读取附件「${fallbackName}」失败：${reader.error?.message || '文件不可读'}`, 4000)
+    }
+    reader.onload = async () => {
+      try {
+        const rawDataUrl = typeof reader.result === 'string' ? reader.result : ''
+        if (!rawDataUrl) {
+          showToast(`附件「${fallbackName}」读取结果为空`, 3600)
+          return
+        }
+        let finalName = fallbackName
+        let finalMime = file.type || (isImage ? 'image/png' : 'application/octet-stream')
+        let finalPreviewUrl = isImage ? rawDataUrl : null
+        const commaIdx = rawDataUrl.indexOf(',')
+        let finalBase64 = commaIdx >= 0 ? rawDataUrl.slice(commaIdx + 1) : rawDataUrl
+        let finalBytes = estimateBase64Bytes(finalBase64) || file.size || 0
+
+        if (isImage) {
+          const opt = await compressImageDataUrlIfNeeded(rawDataUrl, fallbackName, finalMime)
+          finalName = opt.fileName
+          finalMime = opt.mimeType
+          finalBase64 = opt.dataBase64
+          finalPreviewUrl = opt.dataUrl
+          finalBytes = opt.sizeBytes
+          if (opt.compressed) {
+            showToast(`已自动优化图片「${fallbackName}」至 ${fmtFileSize(finalBytes)}`, 2200)
+          }
+          if (finalBytes > MAX_NON_IMAGE_BYTES) {
+            showToast(`图片「${fallbackName}」压缩后仍超出传输上限 (${fmtFileSize(finalBytes)})`, 4000)
+            return
+          }
+        }
+
+        state.pendingAttachments.push({
+          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          fileName: finalName,
+          mimeType: finalMime,
+          sizeBytes: finalBytes,
+          isImage,
+          dataBase64: finalBase64,
+          previewUrl: finalPreviewUrl
+        })
+        patchAttachmentStripUI()
+      } catch (err) {
+        showToast(`处理图片「${fallbackName}」失败：${err instanceof Error ? err.message : String(err)}`, 4000)
+      }
     }
     reader.readAsDataURL(file)
   }
 }
 
-async function uploadPendingAttachmentsAndBuildText(bot, rawText) {
-  const pending = [...state.pendingAttachments]
-  if (pending.length === 0) return { ok: true, text: rawText }
+async function uploadPendingAttachmentsAndBuildText(bot, rawText, pendingList) {
+  const pending = [...(pendingList || [])]
+  if (pending.length === 0) return { ok: true, text: rawText, uploadedPaths: [] }
   const lines = rawText ? [rawText] : []
+  const uploadedPaths = []
 
   for (const att of pending) {
     let uploadedPath = null
@@ -1523,9 +1703,9 @@ async function uploadPendingAttachmentsAndBuildText(bot, rawText) {
         fileName: att.fileName,
         mimeType: att.mimeType,
         dataBase64: att.dataBase64
-      }).catch((err) => ({ ok: false, error: String(err) }))
-      if (!res.ok || !res.path) {
-        return { ok: false, error: `上传附件「${att.fileName}」失败：${res.error || '未知错误'}` }
+      }).catch((err) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+      if (!res || !res.ok || !res.path) {
+        return { ok: false, error: `上传附件「${att.fileName}」失败：${res?.error || '未知错误'}` }
       }
       uploadedPath = res.path
       if (att.isImage && att.previewUrl) {
@@ -1533,16 +1713,20 @@ async function uploadPendingAttachmentsAndBuildText(bot, rawText) {
         state.imageCache[uploadedPath] = att.previewUrl
       }
     }
+    uploadedPaths.push(uploadedPath)
     lines.push(att.isImage ? `[附件图片: ${uploadedPath}]` : `[附件文件: ${uploadedPath}]`)
   }
 
-  state.pendingAttachments = []
-  patchAttachmentStripUI()
-  return { ok: true, text: lines.join('\n') }
+  return { ok: true, text: lines.join('\n'), uploadedPaths }
+}
+
+function getImageResolverForEnv(env) {
+  return (absPath) => state.imageCache[`${env}::${absPath}`] || state.imageCache[absPath] || null
 }
 
 function hydrateChatImages(env) {
-  const cards = el.chatModal.querySelectorAll('[data-local-img-path]')
+  const mount = document.getElementById('chatStreamMount') || el.chatModal
+  const cards = mount.querySelectorAll('[data-local-img-path]')
   cards.forEach((card) => {
     const absPath = card.dataset.localImgPath
     const alt = card.dataset.imgAlt || absPath
@@ -1550,13 +1734,14 @@ function hydrateChatImages(env) {
 
     const applyImage = (dataUrl) => {
       card.classList.remove('is-loading')
+      card.removeAttribute('data-local-img-path')
       const img = document.createElement('img')
       img.className = 'orca-md-img'
       img.src = dataUrl
       img.alt = alt
-      img.loading = 'lazy'
       img.dataset.lightboxSrc = dataUrl
       img.dataset.lightboxCap = alt
+      img.dataset.lbBound = '1'
       img.addEventListener('click', (e) => {
         e.stopPropagation()
         openImageLightbox(dataUrl, alt)
@@ -1600,8 +1785,8 @@ function hydrateChatImages(env) {
       })
   })
 
-  // Also bind Lightbox clicks on direct http/data images inside rendered Markdown
-  el.chatModal.querySelectorAll('img[data-lightbox-src]').forEach((img) => {
+  // Also bind Lightbox clicks on synchronously rendered cached/direct images
+  mount.querySelectorAll('img[data-lightbox-src]').forEach((img) => {
     if (img.dataset.lbBound) return
     img.dataset.lbBound = '1'
     img.addEventListener('click', (e) => {
@@ -1611,13 +1796,33 @@ function hydrateChatImages(env) {
   })
 }
 
+function buildSwrChatSeed(bot, chatId) {
+  const c = (bot?.chats || []).find((x) => x.id === chatId)
+  const entries = []
+  if (c?.lastAsked) {
+    entries.push({ kind: 'message', role: 'user', text: c.lastAsked, timestamp: c.lastActivityAt || null })
+  }
+  if (c?.lastSaid) {
+    entries.push({ kind: 'message', role: 'assistant', text: c.lastSaid, timestamp: c.lastActivityAt || null })
+  }
+  if (entries.length === 0) return null
+  return {
+    ok: true,
+    chatId,
+    agent: bot.agent || '',
+    turnState: c?.state === 'working' ? 'working' : 'done',
+    entries,
+    startedAtMs: c?.state === 'working' ? c.lastActivityAt || Date.now() : null,
+    _isSwrSeed: true
+  }
+}
+
 function openBotChatModal(botKey, chatId = null, view = 'chat') {
   const bot = findBot(botKey)
   if (!bot) return
   stopChatPolling()
   closeContextMenu()
   setMoreMenu(false)
-  // Close edge right drawer when opening centered modal
   if (state.selected?.kind === 'edge') {
     state.selected = null
     renderEdgeDrawerPanel()
@@ -1630,10 +1835,13 @@ function openBotChatModal(botKey, chatId = null, view = 'chat') {
   state.chatModalReturnView = null
   state.workerHistory = null
   state.workerLoading = false
+  state.optimisticPending = null
+  state.hasUnreadBelow = false
 
   if (view === 'draft-chat') {
     state.selectedChatId = null
     state.chatHistory = null
+    state.chatLoading = false
   } else {
     const targetChat =
       (chatId ? (bot.chats || []).find((c) => c.id === chatId) : null) ||
@@ -1641,14 +1849,29 @@ function openBotChatModal(botKey, chatId = null, view = 'chat') {
       (bot.chats || [])[0] ||
       null
     state.selectedChatId = targetChat?.id || null
-    state.chatHistory = null
+    const cacheKey = state.selectedChatId ? `${bot.environment}::${state.selectedChatId}` : null
+    const cached =
+      (state.selectedChatId && state.demoChats[state.selectedChatId]) ||
+      (cacheKey && state.chatCache[cacheKey]) ||
+      null
+    if (cached) {
+      state.chatHistory = cached
+      state.chatLoading = false
+    } else {
+      // 0ms cold-start SWR seed from snapshot lastAsked/lastSaid (zero blank loading wait!)
+      state.chatHistory = state.selectedChatId ? buildSwrChatSeed(bot, state.selectedChatId) : null
+      state.chatLoading = Boolean(state.selectedChatId)
+    }
   }
 
   renderCanvas()
-  renderChatModal()
+  renderChatModal({ forceScrollBottom: true })
 
   if (view === 'chat' && state.selectedChatId) {
-    void loadBotChatHistory(bot, state.selectedChatId)
+    // Revalidate in background silently if we already painted SWR cache or seed
+    const hasInitialPaint = Boolean(state.chatHistory)
+    void loadBotChatHistory(bot, state.selectedChatId, hasInitialPaint)
+    requestAnimationFrame(() => document.getElementById('chatComposerInput')?.focus())
   } else if (view === 'config') {
     void loadBotConfigData(bot)
   } else if (view === 'draft-chat') {
@@ -1671,12 +1894,29 @@ function openWorkerInModal(workerId) {
   state.chatModalView = 'worker'
   state.chatModalEntityId = found.worker.id
   state.chatModalReturnView = null
-  state.workerHistory = null
-  state.workerLoading = false
   state.workerSending = false
+  state.optimisticPending = null
+  state.hasUnreadBelow = false
+
+  const demoHit =
+    (found.worker.dispatchId && state.demoWorkerChats[found.worker.dispatchId]) ||
+    state.demoWorkerChats[found.worker.id] ||
+    (found.worker.orcaSessionId && state.demoWorkerChats[found.worker.orcaSessionId]) ||
+    null
+  const cached = demoHit || state.workerCache[found.worker.id] || null
+  if (cached) {
+    state.workerHistory = cached
+    state.workerLoading = false
+  } else {
+    // 0ms instant SWR seed from Worker runObjective / lastSummary
+    const seed = buildFallbackWorkerHistory(found.worker)
+    state.workerHistory = { ...seed, _isSwrSeed: true }
+    state.workerLoading = true
+  }
+
   renderCanvas()
-  renderChatModal()
-  void loadWorkerChatHistory(found.bot, found.worker)
+  renderChatModal({ forceScrollBottom: true })
+  void loadWorkerChatHistory(found.bot, found.worker, Boolean(state.workerHistory))
 }
 
 function openSubagentInModal(subagentId) {
@@ -1695,7 +1935,7 @@ function openSubagentInModal(subagentId) {
   state.chatModalEntityId = found.subagent.id
   state.chatModalReturnView = null
   renderCanvas()
-  renderChatModal()
+  renderChatModal({ forceScrollBottom: true })
 }
 
 function buildFallbackWorkerHistory(worker) {
@@ -1717,6 +1957,7 @@ function buildFallbackWorkerHistory(worker) {
     chatId: worker?.orcaSessionId || worker?.id || '',
     source: 'fallback',
     agent: worker?.agent || 'worker',
+    effectiveModel: worker?.model || null,
     turnState: worker?.state === 'working' ? 'working' : 'done',
     workerStatus: worker?.state || 'settled',
     liveness: isLive ? 'live' : 'settled',
@@ -1728,9 +1969,11 @@ function buildFallbackWorkerHistory(worker) {
 
 async function loadWorkerChatHistory(bot, worker, silent = false) {
   if (!bot || !worker) return
+  if (silent && state.chatPollInFlight) return
   if (!silent) {
     state.workerLoading = true
-    renderChatModal()
+    patchChatModalHeader(bot)
+    patchChatModalStream(bot)
   }
 
   const demoHit =
@@ -1741,20 +1984,24 @@ async function loadWorkerChatHistory(bot, worker, silent = false) {
 
   if (demoHit) {
     state.workerHistory = demoHit
+    state.workerCache[worker.id] = demoHit
     state.workerLoading = false
-    renderChatModal()
-    if (!silent) scrollChatBottom()
+    patchChatModalHeader(bot)
+    patchChatModalStream(bot, { forceScrollBottom: !silent })
     return
   }
 
   if (!hasOrca) {
-    state.workerHistory = buildFallbackWorkerHistory(worker)
+    const fb = buildFallbackWorkerHistory(worker)
+    state.workerHistory = fb
+    state.workerCache[worker.id] = fb
     state.workerLoading = false
-    renderChatModal()
-    if (!silent) scrollChatBottom()
+    patchChatModalHeader(bot)
+    patchChatModalStream(bot, { forceScrollBottom: !silent })
     return
   }
 
+  state.chatPollInFlight = true
   try {
     const res = await requestWorker('swarm.readWorkerChat', {
       dispatchId: worker.dispatchId || undefined,
@@ -1769,26 +2016,22 @@ async function loadWorkerChatHistory(bot, worker, silent = false) {
       state: worker.state,
       isActive: Boolean(worker.isActive)
     })
+    state.chatPollInFlight = false
+    if (res?.ok) {
+      state.workerCache[worker.id] = res
+    }
     if (
       state.chatModalBotKey === bot.key &&
       state.chatModalView === 'worker' &&
       state.chatModalEntityId === worker.id
     ) {
-      const prevScrollBody = document.getElementById('chatModalScrollBody')
-      const prevScrollTop = prevScrollBody?.scrollTop ?? 0
-      const wasNearBottom = !prevScrollBody || (prevScrollBody.scrollHeight - prevScrollBody.scrollTop - prevScrollBody.clientHeight) < 84
+      const wasSeed = Boolean(state.workerHistory?._isSwrSeed)
       state.workerHistory = res
       state.workerLoading = false
-      const prevDraft = document.getElementById('workerComposerInput')?.value ?? ''
-      const hadFocus = document.activeElement?.id === 'workerComposerInput'
-      renderChatModal()
-      const nextInput = document.getElementById('workerComposerInput')
-      if (nextInput && prevDraft) nextInput.value = prevDraft
-      if (nextInput && hadFocus) nextInput.focus()
+      patchChatModalHeader(bot)
+      patchWorkerFooterAvailability(res)
+      patchChatModalStream(bot, { forceScrollBottom: !silent || wasSeed, smoothScroll: silent && !wasSeed })
       syncComposerActionButtons()
-      const nextBody = document.getElementById('chatModalScrollBody')
-      if (!silent || wasNearBottom) scrollChatBottom(silent)
-      else if (nextBody) nextBody.scrollTop = prevScrollTop
 
       if (res.turnState === 'working' || res.outcome === 'in_progress') {
         startWorkerReplyPolling(bot, worker)
@@ -1797,33 +2040,43 @@ async function loadWorkerChatHistory(bot, worker, silent = false) {
       }
     }
   } catch (err) {
+    state.chatPollInFlight = false
     state.workerLoading = false
-    state.workerHistory = {
-      ...buildFallbackWorkerHistory(worker),
-      error: String(err)
+    if (!state.workerHistory || state.workerHistory._isSwrSeed) {
+      state.workerHistory = {
+        ...buildFallbackWorkerHistory(worker),
+        error: String(err)
+      }
     }
-    if (state.chatModalBotKey === bot.key && state.chatModalView === 'worker') renderChatModal()
+    if (state.chatModalBotKey === bot.key && state.chatModalView === 'worker') {
+      patchChatModalHeader(bot)
+      patchChatModalStream(bot)
+    }
   }
 }
 
 async function loadBotChatHistory(bot, chatId, silent = false) {
   if (!bot || !chatId) return
+  if (silent && state.chatPollInFlight) return
+  const cacheKey = `${bot.environment}::${chatId}`
   if (!silent) {
     state.chatLoading = true
-    renderChatModal()
+    patchChatModalHeader(bot)
+    patchChatModalStream(bot)
   }
 
   if (state.demoChats[chatId]) {
     state.chatHistory = state.demoChats[chatId]
+    state.chatCache[cacheKey] = state.demoChats[chatId]
     state.chatLoading = false
-    renderChatModal()
-    if (!silent) scrollChatBottom()
+    patchChatModalHeader(bot)
+    patchChatModalStream(bot, { forceScrollBottom: !silent })
     return
   }
 
   if (!hasOrca) {
     const c = bot.chats?.find((x) => x.id === chatId)
-    state.chatHistory = {
+    const fallback = {
       ok: true,
       chatId,
       agent: bot.agent,
@@ -1833,31 +2086,28 @@ async function loadBotChatHistory(bot, chatId, silent = false) {
         ...(c?.lastSaid ? [{ kind: 'message', role: 'assistant', text: c.lastSaid }] : [])
       ]
     }
+    state.chatHistory = fallback
+    state.chatCache[cacheKey] = fallback
     state.chatLoading = false
-    renderChatModal()
-    if (!silent) scrollChatBottom()
+    patchChatModalHeader(bot)
+    patchChatModalStream(bot, { forceScrollBottom: !silent })
     return
   }
 
+  state.chatPollInFlight = true
   try {
     const res = await requestWorker('swarm.readChat', { chatId, environment: bot.environment, limit: 40 })
+    state.chatPollInFlight = false
+    if (res?.ok) {
+      state.chatCache[cacheKey] = res
+    }
     if (state.chatModalBotKey === bot.key && state.selectedChatId === chatId && state.chatModalView === 'chat') {
-      const prevScrollBody = document.getElementById('chatModalScrollBody')
-      const prevScrollTop = prevScrollBody?.scrollTop ?? 0
-      const wasNearBottom = !prevScrollBody || (prevScrollBody.scrollHeight - prevScrollBody.scrollTop - prevScrollBody.clientHeight) < 84
+      const wasSeed = Boolean(state.chatHistory?._isSwrSeed)
       state.chatHistory = res
       state.chatLoading = false
-      // Preserve composer text & scroll position across background poll updates!
-      const prevDraft = document.getElementById('chatComposerInput')?.value ?? ''
-      const hadFocus = document.activeElement?.id === 'chatComposerInput'
-      renderChatModal()
-      const nextInput = document.getElementById('chatComposerInput')
-      if (nextInput && prevDraft) nextInput.value = prevDraft
-      if (nextInput && hadFocus) nextInput.focus()
+      patchChatModalHeader(bot)
+      patchChatModalStream(bot, { forceScrollBottom: !silent || wasSeed, smoothScroll: silent && !wasSeed })
       syncComposerActionButtons()
-      const nextBody = document.getElementById('chatModalScrollBody')
-      if (!silent || wasNearBottom) scrollChatBottom(silent)
-      else if (nextBody) nextBody.scrollTop = prevScrollTop
 
       if (res.turnState === 'working') {
         startChatReplyPolling(bot, chatId)
@@ -1866,9 +2116,15 @@ async function loadBotChatHistory(bot, chatId, silent = false) {
       }
     }
   } catch (err) {
+    state.chatPollInFlight = false
     state.chatLoading = false
-    state.chatHistory = { ok: false, chatId, agent: bot.agent, turnState: 'unknown', entries: [], error: String(err) }
-    if (state.chatModalBotKey === bot.key) renderChatModal()
+    if (!state.chatHistory || state.chatHistory._isSwrSeed) {
+      state.chatHistory = { ok: false, chatId, agent: bot.agent, turnState: 'unknown', entries: [], error: String(err) }
+    }
+    if (state.chatModalBotKey === bot.key && state.chatModalView === 'chat') {
+      patchChatModalHeader(bot)
+      patchChatModalStream(bot)
+    }
   }
 }
 
@@ -1881,17 +2137,58 @@ function scrollChatBottom(smooth = false) {
       } else {
         body.scrollTop = body.scrollHeight
       }
+      state.hasUnreadBelow = false
+      document.getElementById('btnJumpChatBottom')?.classList.remove('is-visible')
     }
   })
+}
+
+function localizeEffortLabel(effort) {
+  const key = String(effort || '').trim().toLowerCase()
+  if (!key) return ''
+  const map = {
+    minimal: '极低',
+    low: '低',
+    medium: '中',
+    med: '中',
+    high: '高',
+    xhigh: '极高',
+    extra: '极高',
+    'extra-high': '极高',
+    'extra high': '极高',
+    max: '极高'
+  }
+  return map[key] || effort
+}
+
+function humanizeModelId(modelId) {
+  const raw = String(modelId || '').trim()
+  if (!raw) return ''
+  if (/[A-Z]/.test(raw) && raw.includes(' ')) return raw
+  const known = {
+    'gemini-4-neon': 'Gemini 4 Neon',
+    'gemini-4-carbon': 'Gemini 4 Carbon',
+    'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+    'gpt-6.2-astra': 'GPT-6.2 Astra'
+  }
+  if (known[raw.toLowerCase()]) return known[raw.toLowerCase()]
+  return raw
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => (/^(gpt|o\d)$/i.test(part) ? part.toUpperCase() : part[0].toUpperCase() + part.slice(1)))
+    .join(' ')
 }
 
 function resolveDisplayModelMeta(bot, worker = null, history = null) {
   const agentName = history?.agent || worker?.agent || bot?.agent || 'agent'
   const explicitModel = history?.effectiveModel || worker?.model || bot?.model || null
-  const explicitEffort = history?.effectiveEffort || null
+  const explicitEffort = history?.effectiveEffort || bot?.effort || null
+  const env = bot?.environment || 'local'
   const envData =
-    state.prewarmedModelsByKey[`${bot?.environment}::${agentName}`] ||
-    state.prewarmedAgents[bot?.environment] ||
+    state.prewarmedModelsByKey[`${env}::${agentName}`] ||
+    (state.prewarmedAgents[env]?.models?.length ? state.prewarmedAgents[env] : null) ||
+    state.prewarmedModelsByKey[`local::${agentName}`] ||
+    (state.prewarmedAgents.local?.models?.length ? state.prewarmedAgents.local : null) ||
     null
   const models = envData?.models || []
   const matched =
@@ -1899,13 +2196,63 @@ function resolveDisplayModelMeta(bot, worker = null, history = null) {
     models.find((m) => m.isDefault) ||
     models[0] ||
     null
-  const modelLabel = matched?.label || explicitModel || null
+  const modelLabel = matched?.label || (explicitModel ? humanizeModelId(explicitModel) : null) || null
   const effortVal = explicitEffort || matched?.defaultEffort || null
-  const effortLabel =
-    effortVal && Array.isArray(matched?.efforts)
-      ? matched.efforts.find((ef) => ef.value === effortVal)?.label || effortVal
-      : effortVal
+  const effortLabel = effortVal ? localizeEffortLabel(effortVal) : ''
   return { agentName, modelLabel, effortLabel }
+}
+
+function patchComposerModelMeta(bot) {
+  if (!bot || !state.chatModalBotKey || state.chatModalBotKey !== bot.key) return
+  const textEl = document.getElementById('composerModelMetaText')
+  if (!textEl) return
+  const isWorker = state.chatModalView === 'worker'
+  const w = isWorker ? findWorker(state.chatModalEntityId)?.worker : null
+  const hist = isWorker ? state.workerHistory : state.chatHistory
+  const mm = resolveDisplayModelMeta(bot, w, hist)
+  const label = [mm.modelLabel || mm.agentName, mm.effortLabel].filter(Boolean).join(' ')
+  if (textEl.textContent !== label) {
+    textEl.textContent = label
+  }
+}
+
+function prewarmAllEnvModelsInBackground(snapshot) {
+  if (!hasOrca || !snapshot) return
+  const pairs = new Map() // `${env}::${agent}` -> { env, agent }
+  for (const e of snapshot.environments || []) {
+    if (!e.reachable) continue
+    const env = e.isLocal ? 'local' : e.name
+    pairs.set(`${env}::`, { env, agent: '' })
+  }
+  for (const b of snapshot.bots || []) {
+    const env = b.environment || 'local'
+    const agent = b.agent || ''
+    pairs.set(`${env}::${agent}`, { env, agent })
+  }
+  if (!pairs.size) pairs.set('local::', { env: 'local', agent: '' })
+
+  for (const { env, agent } of pairs.values()) {
+    const cacheKey = agent ? `${env}::${agent}` : null
+    if (cacheKey && state.prewarmedModelsByKey[cacheKey]?.models?.length) continue
+    if (!agent && state.prewarmedAgents[env]?.models?.length) continue
+
+    requestWorker('swarm.listAgentsAndModels', agent ? { environment: env, agent } : { environment: env })
+      .then((res) => {
+        if (!res?.ok) return
+        if (!agent || !state.prewarmedAgents[env]?.models?.length) {
+          state.prewarmedAgents[env] = res
+        }
+        const resolvedAgent = agent || res.selectedAgent
+        if (resolvedAgent) {
+          state.prewarmedModelsByKey[`${env}::${resolvedAgent}`] = res
+        }
+        if (state.chatModalBotKey) {
+          const openBot = findBot(state.chatModalBotKey)
+          if (openBot) patchComposerModelMeta(openBot)
+        }
+      })
+      .catch(() => {})
+  }
 }
 
 function buildLiveToolsSummaryText(stats, isWorking) {
@@ -1968,7 +2315,7 @@ function renderLiveTelemetryBlock(history, isWorking) {
       ${
         showTools
           ? `
-            <details class="orca-live-tools-disclosure">
+            <details class="orca-live-tools-disclosure" data-detail-key="live-tools">
               <summary>
                 <span class="orca-live-tools-ico">${SVG_WRENCH_ICON}</span>
                 <span class="orca-live-tools-text">${esc(toolsSummary)}</span>
@@ -1988,7 +2335,9 @@ function renderLiveTelemetryBlock(history, isWorking) {
   `
 }
 
-function renderUserBubbleHtml(mainText) {
+function renderUserBubbleHtml(mainText, options = {}) {
+  const { mdOpts = null, msgIdx = null } = options
+  const idxAttr = msgIdx != null ? ` data-msg-idx="${msgIdx}" data-msg-role="user"` : ''
   // Extract image attachment lines so thumbnails render cleanly ABOVE the user prose inside the bubble!
   const lines = String(mainText || '').split(/\r?\n/)
   const mediaLines = []
@@ -2006,14 +2355,49 @@ function renderUserBubbleHtml(mainText) {
     }
   }
   const cleanText = textLines.join('\n').trim()
-  const mediaHtml = mediaLines.length > 0 ? `<div class="orca-msg-user-media">${renderMarkdown(mediaLines.join('\n'))}</div>` : ''
+  const mediaHtml = mediaLines.length > 0 ? `<div class="orca-msg-user-media">${renderMarkdown(mediaLines.join('\n'), mdOpts)}</div>` : ''
   if (!cleanText && mediaHtml) {
-    return `<div class="orca-msg-user is-rich">${mediaHtml}</div>`
+    return `<div class="orca-msg-user is-rich"${idxAttr}>${mediaHtml}</div>`
   }
   if (mediaHtml || hasMarkdownSyntax(cleanText)) {
-    return `<div class="orca-msg-user is-rich">${mediaHtml}${cleanText ? renderMarkdown(cleanText) : ''}</div>`
+    return `<div class="orca-msg-user is-rich"${idxAttr}>${mediaHtml}${cleanText ? renderMarkdown(cleanText, mdOpts) : ''}</div>`
   }
-  return `<div class="orca-msg-user">${esc(cleanText)}</div>`
+  return `<div class="orca-msg-user"${idxAttr}>${esc(cleanText)}</div>`
+}
+
+function renderOptimisticPendingHtml(opt, mdOpts) {
+  if (!opt) return ''
+  const mediaHtml =
+    opt.mediaPreviews && opt.mediaPreviews.length > 0
+      ? `<div class="orca-msg-user-media">${opt.mediaPreviews
+          .map(
+            (m) =>
+              `<figure class="orca-md-img-card"><img class="orca-md-img" src="${esc(m.previewUrl)}" alt="${esc(m.fileName)}" data-lightbox-src="${esc(m.previewUrl)}" data-lightbox-cap="${esc(m.fileName)}" /><figcaption class="orca-md-img-cap">${esc(m.fileName)}</figcaption></figure>`
+          )
+          .join('')}</div>`
+      : ''
+  const fileHtml =
+    opt.fileNames && opt.fileNames.length > 0
+      ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px">${opt.fileNames
+          .map((fn) => `<span class="orca-md-file-chip">📎 ${esc(fn)}</span>`)
+          .join('')}</div>`
+      : ''
+  const textHtml = opt.text
+    ? hasMarkdownSyntax(opt.text)
+      ? renderMarkdown(opt.text, mdOpts)
+      : `<div>${esc(opt.text)}</div>`
+    : ''
+  const isRich = Boolean(mediaHtml || fileHtml || hasMarkdownSyntax(opt.text || ''))
+  const elapsedMs = Math.max(0, Date.now() - (opt.startedAtMs || Date.now()))
+  return `
+    <div class="orca-msg-user ${isRich ? 'is-rich' : ''} orca-msg-optimistic" data-msg-idx="opt" data-msg-role="user">
+      ${mediaHtml}${textHtml}${fileHtml}
+    </div>
+    <div class="orca-live-telemetry">
+      <div class="orca-live-elapsed">已工作 <span data-live-elapsed-from="${opt.startedAtMs}" data-live-active="1">${esc(formatElapsedDuration(elapsedMs))}</span></div>
+      <div class="orca-live-thinking"><span class="orca-think-spinner"></span><span>思考中</span></div>
+    </div>
+  `
 }
 
 function hasMarkdownSyntax(text) {
@@ -2022,9 +2406,18 @@ function hasMarkdownSyntax(text) {
 }
 
 function renderTranscriptMessages(entries, options = {}) {
-  const { isWorking = false, emptyText = '暂无对话消息，在下方输入开始交流。', suppressTrailingWork = false } = options
+  const {
+    isWorking = false,
+    emptyText = '暂无对话消息，在下方输入开始交流。',
+    suppressTrailingWork = false,
+    mdOpts = null,
+    hasOptimistic = false
+  } = options
   const parts = []
   let pendingSteps = []
+  let toolGroupSeq = 0
+  let sysGroupSeq = 0
+  let msgSeq = 0
 
   const flushWorkSteps = () => {
     if (pendingSteps.length === 0) return
@@ -2034,6 +2427,7 @@ function renderTranscriptMessages(entries, options = {}) {
       pendingSteps = []
       return
     }
+    const gKey = `tools:${toolGroupSeq++}`
     const uniqueNames = Array.from(new Set(tools.map((t) => t.name || 'tool')))
     const summaryNames = uniqueNames.slice(0, 3).join(', ')
     const suffix = uniqueNames.length > 3 ? '…' : ''
@@ -2062,7 +2456,7 @@ function renderTranscriptMessages(entries, options = {}) {
       .join('')
 
     parts.push(`
-      <details class="orca-tool-collapse">
+      <details class="orca-tool-collapse" data-detail-key="${gKey}">
         <summary>${esc(summaryLabel)}</summary>
         <div class="orca-tool-collapse-body">${rowsHtml}</div>
       </details>
@@ -2080,23 +2474,25 @@ function renderTranscriptMessages(entries, options = {}) {
       flushWorkSteps()
       const { noiseLabel, noiseText, mainText } = splitSystemNoise(entry.text || '')
       if (noiseText) {
+        const sKey = `sys:${sysGroupSeq++}`
         parts.push(`
-          <details class="orca-sys-collapse">
+          <details class="orca-sys-collapse" data-detail-key="${sKey}">
             <summary>${esc(noiseLabel || '系统说明')}</summary>
             <div class="orca-sys-collapse-body">${esc(noiseText)}</div>
           </details>
         `)
       }
       if (!mainText) continue
+      const curMsgIdx = msgSeq++
       if (entry.role === 'user') {
-        parts.push(renderUserBubbleHtml(mainText))
+        parts.push(renderUserBubbleHtml(mainText, { mdOpts, msgIdx: curMsgIdx }))
       } else {
         const timeStr = entry.timestamp ? fmtClock(entry.timestamp) : ''
         parts.push(`
-          <div class="orca-msg-assistant-wrap">
-            <div class="orca-msg-assistant">${renderMarkdown(mainText)}</div>
+          <div class="orca-msg-assistant-wrap" data-msg-idx="${curMsgIdx}" data-msg-role="assistant">
+            <div class="orca-msg-assistant">${renderMarkdown(mainText, mdOpts)}</div>
             <div class="orca-msg-foot">
-              <button type="button" class="orca-msg-copy-btn" data-copy-msg="1" title="复制全文">${SVG_COPY_ICON}<span>复制</span></button>
+              <button type="button" class="orca-msg-copy-btn" data-copy-msg="1" title="复制全文">${SVG_COPY_ICON}<span>复制全文</span></button>
               ${timeStr ? `<span>${esc(timeStr)}</span>` : ''}
             </div>
           </div>
@@ -2110,9 +2506,54 @@ function renderTranscriptMessages(entries, options = {}) {
 
   return parts.length > 0
     ? `<div class="orca-chat-messages">${parts.join('')}</div>`
-    : suppressTrailingWork && isWorking
+    : (suppressTrailingWork && isWorking) || hasOptimistic
       ? ''
       : `<div class="orca-muted" style="text-align:center;padding:56px 0">${esc(emptyText)}</div>`
+}
+
+function computeEntriesFingerprint(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return '0'
+  const last = entries[entries.length - 1]
+  let totalTextLen = 0
+  let toolSig = ''
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]
+    if (e.text) totalTextLen += e.text.length
+    if (e.kind === 'tool') {
+      toolSig += `${e.name || ''}:${e.state || ''}:${e.isError ? 1 : 0};`
+    }
+  }
+  const tailText = last?.text ? last.text.slice(-96) : ''
+  return `${entries.length}|${totalTextLen}|${last?.kind || ''}|${last?.role || ''}|${last?.timestamp || 0}|${tailText}|${toolSig}`
+}
+
+function computeStreamSignature(payload) {
+  const { view, targetId, loading, history, isWorking, needsItems, optimistic, subagents } = payload
+  const stats = history?.liveStats
+  const statsSig = stats
+    ? `${stats.readCount}:${stats.commandCount}:${stats.editCount}:${stats.totalCount}:${stats.runningTool || ''}:${stats.latestCommandPreview || ''}:${stats.isThinking ? 1 : 0}`
+    : 'none'
+  const needsSig = (needsItems || []).map((i) => `${i.uid}:${i.status}:${i.questionText || ''}`).join(',')
+  const optSig = optimistic
+    ? `${optimistic.targetKey}:${optimistic.startedAtMs}:${optimistic.text.length}:${optimistic.mediaPreviews?.length || 0}:${optimistic.fileNames?.length || 0}`
+    : 'none'
+  const subSig = (subagents || []).map((s) => `${s.id}:${s.status}`).join(',')
+  return [
+    view,
+    targetId || '',
+    loading ? 1 : 0,
+    history?.ok === false ? `err:${history.error || ''}` : 'ok',
+    history?._isSwrSeed ? 'seed' : 'full',
+    isWorking ? 1 : 0,
+    history?.outcome || '',
+    history?.startedAtMs || 0,
+    history?.completedAtMs || 0,
+    computeEntriesFingerprint(history?.entries),
+    statsSig,
+    needsSig,
+    optSig,
+    subSig
+  ].join('||')
 }
 
 async function loadBotConfigData(bot) {
@@ -2147,7 +2588,7 @@ async function loadBotConfigData(bot) {
         }
       ]
     }
-    if (state.chatModalBotKey === bot.key && state.chatModalView === 'config') renderChatModal()
+    if (state.chatModalBotKey === bot.key && state.chatModalView === 'config') renderChatModal({ forceRemount: true })
     return
   }
 
@@ -2163,7 +2604,7 @@ async function loadBotConfigData(bot) {
     state.botFiles = files
     state.botTools = tools
     state.botModelsData = models
-    renderChatModal()
+    renderChatModal({ forceRemount: true })
   }
 }
 
@@ -2194,209 +2635,478 @@ function renderInlineNeedsCard(bot, item, prefix = 'inline') {
   `
 }
 
-function renderChatModal() {
-  const bot = findBot(state.chatModalBotKey)
-  if (!bot) {
-    el.chatModalBackdrop.classList.remove('is-open')
-    return
-  }
+function getCurrentModalMountKey(bot) {
+  if (!bot) return null
+  if (state.chatModalView === 'chat') return `chat::${bot.key}::${state.selectedChatId || 'none'}`
+  if (state.chatModalView === 'worker') return `worker::${bot.key}::${state.chatModalEntityId || 'none'}`
+  if (state.chatModalView === 'subagent') return `subagent::${bot.key}::${state.chatModalEntityId || 'none'}`
+  if (state.chatModalView === 'draft-chat') return `draft-chat::${bot.key}`
+  return `config::${bot.key}`
+}
 
-  el.chatModalBackdrop.classList.add('is-open')
+function buildRunningPillHtml(bot) {
+  const activeWorkers = (bot?.workers || []).filter((w) => w.isActive)
+  if (activeWorkers.length === 0) return ''
+  return `
+    <div class="orca-running-pill-wrap">
+      ${
+        activeWorkers.length > 1
+          ? `<div class="orca-running-pop" id="runningWorkersPop">${activeWorkers
+              .map(
+                (rw) => `<button type="button" class="orca-running-pop-item" data-jump-worker="${esc(rw.id)}"><span class="orca-dot" style="background:var(--sig-live)"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(rw.title)}</span><span class="orca-muted">${esc(rw.agent)}</span></button>`
+              )
+              .join('')}</div>`
+          : ''
+      }
+      <button type="button" class="orca-running-pill" id="btnJumpRunningWorker" data-single-worker="${activeWorkers.length === 1 ? esc(activeWorkers[0].id) : ''}">
+        <span class="orca-running-pill-ico">⋮⋮</span>
+        <span>${activeWorkers.length} 个运行中</span>
+        <span class="orca-running-pill-chev">⌃</span>
+      </button>
+    </div>
+  `
+}
 
-  const hiddenSet = new Set(state.layout.hiddenChatIds || [])
-  const allUnclosedChats = (bot.chats || [])
-    .filter((c) => !c.closed)
-    .sort((a, b) => {
-      if (a.home !== b.home) return a.home ? -1 : 1
-      return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
+function patchRunningWorkersSlot(bot) {
+  if (state.chatModalView !== 'chat') return
+  const slot = document.getElementById('runningWorkersSlot')
+  if (!slot) return
+  const activeWorkers = (bot?.workers || []).filter((w) => w.isActive)
+  const sig = activeWorkers.map((w) => `${w.id}:${w.title}:${w.agent}`).join('|')
+  if (sig === state.lastRunningPillSignature) return
+  state.lastRunningPillSignature = sig
+  slot.innerHTML = buildRunningPillHtml(bot)
+  document.getElementById('btnJumpRunningWorker')?.addEventListener('click', (e) => {
+    e.stopPropagation()
+    const singleWid = e.currentTarget?.dataset?.singleWorker
+    if (singleWid) {
+      openWorkerInModal(singleWid)
+      return
+    }
+    document.getElementById('runningWorkersPop')?.classList.toggle('is-open')
+  })
+  slot.querySelectorAll('[data-jump-worker]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      openWorkerInModal(btn.dataset.jumpWorker)
     })
-  const hiddenCountForBot = allUnclosedChats.filter((c) => !c.home && hiddenSet.has(c.id)).length
+  })
+}
 
-  let mainHtml = ''
+function patchWorkerFooterAvailability(history) {
+  if (state.chatModalView !== 'worker') return
+  const card = document.getElementById('composerDropZone')
+  const ro = document.getElementById('workerReadonlyBanner')
+  if (!card || !ro) return
+  const found = findWorker(state.chatModalEntityId)
+  const w = found?.worker
+  const canReply = history ? Boolean(history.canReply) : Boolean(w?.isActive || w?.orcaSessionId)
+  card.style.display = canReply ? 'flex' : 'none'
+  ro.style.display = canReply ? 'none' : 'block'
+}
+
+function patchChatModalHeader(bot) {
+  if (!bot || !state.chatModalBotKey || state.chatModalBotKey !== bot.key) return
+  if (state.chatModalView !== 'chat' && state.chatModalView !== 'worker') return
+
+  const statusSlot = document.getElementById('chatHeaderStatusSlot')
+  const syncBadge = document.getElementById('chatSwrSyncBadge')
+  const stopBtn = document.getElementById('btnStopSession')
+  const avatarSlot = document.getElementById('chatHeaderAvatarSlot')
 
   if (state.chatModalView === 'chat') {
-    const activeChat = allUnclosedChats.find((c) => c.id === state.selectedChatId) || allUnclosedChats[0] || null
-    const isChatWorking =
-      state.chatHistory?.turnState === 'working' || state.chatSending || activeChat?.state === 'working'
+    const activeChat = (bot.chats || []).find((c) => c.id === state.selectedChatId) || (bot.chats || []).find((c) => c.home) || (bot.chats || [])[0] || null
+    const isWorking = Boolean(
+      state.chatHistory?.turnState === 'working' ||
+      state.chatSending ||
+      state.optimisticPending?.targetKey === `chat::${bot.key}::${state.selectedChatId}` ||
+      activeChat?.state === 'working'
+    )
+    const isNeeds = (activeChat?.needsYouCount || 0) > 0 || activeChat?.state === 'blocked'
+    const syncing = Boolean(state.chatLoading && state.chatHistory?._isSwrSeed)
+    const avatarSrc = resolveAvatarSrc(bot, state.avatarCache) || ''
+    const headerSig = `chat|${activeChat?.title || 'Home'}|${isWorking ? 1 : 0}|${isNeeds ? 1 : 0}|${syncing ? 1 : 0}|${avatarSrc.length}`
+
+    if (headerSig !== state.lastHeaderSignature) {
+      state.lastHeaderSignature = headerSig
+      if (avatarSlot) avatarSlot.innerHTML = renderBotAvatarHtml(bot, 26, state.avatarCache)
+      const titleEl = document.getElementById('chatHeaderTitle')
+      if (titleEl) {
+        const t = activeChat?.home ? `${bot.name}` : activeChat?.title || bot.name
+        titleEl.textContent = t
+        titleEl.title = t
+      }
+      if (statusSlot) {
+        statusSlot.innerHTML = isWorking
+          ? '<span class="orca-chat-status-inline is-live"><span class="orca-dot"></span>回复中</span>'
+          : isNeeds
+            ? '<span class="orca-chat-status-inline is-needs">待拍板</span>'
+            : ''
+      }
+      if (syncBadge) syncBadge.style.display = syncing ? 'inline' : 'none'
+      if (stopBtn) stopBtn.dataset.canStop = isWorking ? '1' : '0'
+      syncComposerActionButtons()
+    }
+    patchRunningWorkersSlot(bot)
+    patchComposerModelMeta(bot)
+  } else if (state.chatModalView === 'worker') {
+    const found = findWorker(state.chatModalEntityId)
+    const w = found?.worker
+    const wh = state.workerHistory
+    const effectiveState = wh?.workerStatus || w?.state || 'settled'
+    const isWorking = Boolean(
+      wh?.turnState === 'working' ||
+      wh?.outcome === 'in_progress' ||
+      state.workerSending ||
+      state.optimisticPending?.targetKey === `worker::${bot.key}::${state.chatModalEntityId}` ||
+      w?.state === 'working'
+    )
+    const syncing = Boolean(state.workerLoading && wh?._isSwrSeed)
+    const avatarSrc = resolveAvatarSrc(bot, state.avatarCache) || ''
+    const headerSig = `worker|${w?.title || ''}|${effectiveState}|${isWorking ? 1 : 0}|${syncing ? 1 : 0}|${avatarSrc.length}`
+
+    if (headerSig !== state.lastHeaderSignature) {
+      state.lastHeaderSignature = headerSig
+      if (avatarSlot) avatarSlot.innerHTML = renderBotAvatarHtml(bot, 26, state.avatarCache)
+      const ctxAv = document.getElementById('workerCtxAvatarSlot')
+      if (ctxAv) ctxAv.innerHTML = renderBotAvatarHtml(bot, 18, state.avatarCache)
+      if (statusSlot) {
+        statusSlot.innerHTML = isWorking
+          ? '<span class="orca-chat-status-inline is-live"><span class="orca-dot"></span>运行中</span>'
+          : effectiveState === 'blocked' || effectiveState === 'waiting'
+            ? '<span class="orca-chat-status-inline is-needs">等待中</span>'
+            : effectiveState === 'failed'
+              ? '<span class="orca-chat-status-inline is-fail">异常</span>'
+              : '<span class="orca-chat-status-inline">已完成</span>'
+      }
+      if (syncBadge) syncBadge.style.display = syncing ? 'inline' : 'none'
+      if (stopBtn) stopBtn.dataset.canStop = isWorking ? '1' : '0'
+      syncComposerActionButtons()
+    }
+    patchWorkerFooterAvailability(wh)
+    patchComposerModelMeta(bot)
+  }
+}
+
+let railScrollRaf = 0
+function syncPositionRailActive() {
+  const body = document.getElementById('chatModalScrollBody')
+  const rail = document.getElementById('chatPositionRail')
+  if (!body || !rail) return
+  const distFromBottom = body.scrollHeight - body.scrollTop - body.clientHeight
+  const jumpBtn = document.getElementById('btnJumpChatBottom')
+  if (distFromBottom <= 100) {
+    state.hasUnreadBelow = false
+    jumpBtn?.classList.remove('is-visible')
+  } else if (state.hasUnreadBelow || distFromBottom > 380) {
+    jumpBtn?.classList.add('is-visible')
+  }
+
+  const ticks = rail.querySelectorAll('.orca-msg-rail-tick')
+  if (ticks.length === 0) return
+  const msgNodes = body.querySelectorAll('[data-msg-idx]')
+  if (msgNodes.length === 0) return
+  const bodyRect = body.getBoundingClientRect()
+  const anchorY = bodyRect.top + bodyRect.height * 0.34
+  let activeIdx = msgNodes[0].dataset.msgIdx
+  let bestDist = Infinity
+  msgNodes.forEach((node) => {
+    const r = node.getBoundingClientRect()
+    const d = Math.abs(r.top - anchorY)
+    if (d < bestDist) {
+      bestDist = d
+      activeIdx = node.dataset.msgIdx
+    }
+  })
+  ticks.forEach((t) => {
+    t.classList.toggle('is-active', t.dataset.railMsg === activeIdx)
+  })
+}
+
+function updateChatPositionRail() {
+  const rail = document.getElementById('chatPositionRail')
+  const mount = document.getElementById('chatStreamMount')
+  if (!rail || !mount) return
+  const msgNodes = Array.from(mount.querySelectorAll('[data-msg-idx]'))
+  if (msgNodes.length < 2) {
+    rail.classList.remove('is-visible')
+    rail.innerHTML = ''
+    return
+  }
+  // Cap visible ticks to 24 evenly sampled markers for super-long transcripts
+  const sampled =
+    msgNodes.length <= 24
+      ? msgNodes
+      : Array.from({ length: 24 }, (_, i) => msgNodes[Math.min(msgNodes.length - 1, Math.round((i * (msgNodes.length - 1)) / 23))])
+
+  rail.innerHTML = sampled
+    .map((node) => {
+      const idx = node.dataset.msgIdx
+      const role = node.dataset.msgRole === 'user' ? 'user' : 'assistant'
+      const preview = (node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 42)
+      const tip = `${role === 'user' ? '我' : '回复'}：${preview || '消息'}`
+      return `<button type="button" class="orca-msg-rail-tick is-${role}" data-rail-msg="${esc(idx)}" title="${esc(tip)}"><span class="orca-msg-rail-bar"></span></button>`
+    })
+    .join('')
+  rail.classList.add('is-visible')
+
+  rail.querySelectorAll('.orca-msg-rail-tick').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      const target = mount.querySelector(`[data-msg-idx="${btn.dataset.railMsg}"]`)
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+    })
+  })
+  syncPositionRailActive()
+}
+
+function bindStreamEvents(bot) {
+  const mount = document.getElementById('chatStreamMount')
+  if (!mount) return
+
+  mount.querySelectorAll('[data-copy-code]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      const codeEl = btn.closest('.orca-md-code-block')?.querySelector('pre code')
+      const codeText = codeEl?.textContent ?? ''
+      void copyTextToClipboard(codeText).then(() => {
+        btn.classList.add('is-copied')
+        btn.textContent = '已复制'
+        setTimeout(() => {
+          btn.classList.remove('is-copied')
+          btn.textContent = '复制'
+        }, 1600)
+      })
+    })
+  })
+
+  mount.querySelectorAll('[data-copy-msg]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation()
+      const msgEl = btn.closest('.orca-msg-assistant-wrap')?.querySelector('.orca-msg-assistant')
+      const text = msgEl?.innerText ?? msgEl?.textContent ?? ''
+      void copyTextToClipboard(text).then(() => {
+        btn.classList.add('is-copied')
+        const lbl = btn.querySelector('span')
+        if (lbl) lbl.textContent = '已复制'
+        setTimeout(() => {
+          btn.classList.remove('is-copied')
+          if (lbl) lbl.textContent = '复制全文'
+        }, 1600)
+      })
+    })
+  })
+
+  mount.querySelectorAll('[data-modal-sub]').forEach((btn) => {
+    btn.addEventListener('click', () => openSubagentInModal(btn.dataset.modalSub))
+  })
+
+  mount.querySelectorAll('[data-needs-choose]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const [, uid, idxStr] = btn.dataset.needsChoose.split(':')
+      const item = (bot.items || []).find((i) => i.uid === uid)
+      const opt = item?.questionOptions?.[Number(idxStr)]
+      if (item && opt) void executeNeedsYouAnswer(bot, item, opt.value)
+    })
+  })
+
+  mount.querySelectorAll('[data-needs-custom-submit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const [prefix, uid] = btn.dataset.needsCustomSubmit.split(':')
+      const item = (bot.items || []).find((i) => i.uid === uid)
+      const inp = document.getElementById(`needsCustom_${prefix}_${uid}`)
+      if (item && inp?.value.trim()) void executeNeedsYouAnswer(bot, item, inp.value.trim())
+    })
+  })
+}
+
+function patchChatModalStream(bot, opts = {}) {
+  if (!bot || !state.chatModalBotKey || state.chatModalBotKey !== bot.key) return
+  if (state.chatModalView !== 'chat' && state.chatModalView !== 'worker') return
+  const mount = document.getElementById('chatStreamMount')
+  const scrollBody = document.getElementById('chatModalScrollBody')
+  if (!mount || !scrollBody) return
+
+  const mdOpts = { resolveLocalImage: getImageResolverForEnv(bot.environment) }
+  let sig = ''
+  let nextHtml = ''
+  let isLiveActive = false
+
+  if (state.chatModalView === 'chat') {
+    const activeChat = (bot.chats || []).find((c) => c.id === state.selectedChatId) || (bot.chats || []).find((c) => c.home) || (bot.chats || [])[0] || null
+    const targetKey = `chat::${bot.key}::${state.selectedChatId}`
+    const opt = state.optimisticPending?.targetKey === targetKey ? state.optimisticPending : null
+    const isChatWorking = Boolean(
+      state.chatHistory?.turnState === 'working' || state.chatSending || opt || activeChat?.state === 'working'
+    )
     const needsItems = (bot.items || []).filter(
       (i) => i.status === 'needs-you' && (!i.chatId || !activeChat || i.chatId === activeChat.id || activeChat.home)
     )
+
+    sig = computeStreamSignature({
+      view: 'chat',
+      targetId: state.selectedChatId,
+      loading: state.chatLoading,
+      history: state.chatHistory,
+      isWorking: isChatWorking,
+      needsItems,
+      optimistic: opt
+    })
+    if (!opts.forcePatch && sig === state.lastStreamSignature) {
+      if (isChatWorking) ensureElapsedTickerRunning()
+      return
+    }
+    state.lastStreamSignature = sig
+    isLiveActive = isChatWorking
+
     const pinnedNeeds = needsItems.map((it) => renderInlineNeedsCard(bot, it, 'modalchat')).join('')
-    const liveTelemetryHtml = isChatWorking ? renderLiveTelemetryBlock(state.chatHistory, true) : ''
+    const liveTelemetryHtml = !opt && isChatWorking ? renderLiveTelemetryBlock(state.chatHistory, true) : ''
 
     let transcriptHtml = ''
-    if (state.chatLoading && !state.chatHistory) {
+    if (state.chatLoading && !state.chatHistory && !opt) {
       transcriptHtml = '<div class="orca-muted" style="text-align:center;padding:56px 0">正在读取对话历史…</div>'
     } else if (!state.selectedChatId) {
       transcriptHtml = '<div class="orca-muted" style="text-align:center;padding:56px 0">该 Bot 尚无活跃聊天，按 N 可快速发起新对话。</div>'
-    } else if (state.chatHistory && !state.chatHistory.ok) {
+    } else if (state.chatHistory && !state.chatHistory.ok && !opt) {
       transcriptHtml = `<div class="orca-muted" style="padding:20px">暂时无法加载对话（${esc(state.chatHistory.error || '未知错误')}）</div>`
     } else {
       transcriptHtml = renderTranscriptMessages(state.chatHistory?.entries || [], {
         activeLabel: bot.name,
         isWorking: isChatWorking,
         suppressTrailingWork: Boolean(liveTelemetryHtml),
-        emptyText: '暂无对话消息，在下方输入开始交流。'
+        emptyText: '暂无对话消息，在下方输入开始交流。',
+        mdOpts,
+        hasOptimistic: Boolean(opt)
       })
     }
 
-    const turnBadge =
-      isChatWorking
-        ? '<span class="orca-card-badge live"><span class="orca-dot"></span>回复中</span>'
-        : activeChat?.needsYouCount > 0 || activeChat?.state === 'blocked'
-          ? '<span class="orca-card-badge needs">待拍板</span>'
-          : '<span class="orca-host-tag">就绪</span>'
-
-    const activeWorkers = (bot.workers || []).filter((w) => w.isActive)
-    const runningPillHtml =
-      activeWorkers.length > 0
-        ? `
-          <div class="orca-running-pill-wrap">
-            ${
-              activeWorkers.length > 1
-                ? `<div class="orca-running-pop" id="runningWorkersPop">${activeWorkers
-                    .map(
-                      (rw) => `<button type="button" class="orca-running-pop-item" data-jump-worker="${esc(rw.id)}"><span class="orca-dot" style="background:var(--sig-live)"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(rw.title)}</span><span class="orca-muted">${esc(rw.agent)}</span></button>`
-                    )
-                    .join('')}</div>`
-                : ''
-            }
-            <button type="button" class="orca-running-pill" id="btnJumpRunningWorker" data-single-worker="${activeWorkers.length === 1 ? esc(activeWorkers[0].id) : ''}">
-              <span class="orca-running-pill-ico">⋮⋮</span>
-              <span>${activeWorkers.length} 个运行中</span>
-              <span class="orca-running-pill-chev">⌃</span>
-            </button>
-          </div>
-        `
+    const optHtml = opt ? renderOptimisticPendingHtml(opt, mdOpts) : ''
+    const swrFoot =
+      state.chatLoading && state.chatHistory?._isSwrSeed
+        ? '<div class="orca-swr-stream-foot"><span class="orca-think-spinner" style="width:11px;height:11px"></span><span>正在拉取完整对话历史…</span></div>'
         : ''
-
-    const mm = resolveDisplayModelMeta(bot, null, state.chatHistory)
-    const modelMetaLabel = [mm.modelLabel || mm.agentName, mm.effortLabel].filter(Boolean).join(' ')
-    const showStopInitial = isChatWorking && state.pendingAttachments.length === 0
-
-    mainHtml = `
-      <div class="orca-chat-topbar">
-        <div class="orca-chat-topbar-left">
-          ${renderBotAvatarHtml(bot, 30, state.avatarCache)}
-          <div class="orca-chat-topbar-title-wrap">
-            ${activeChat?.home ? `<span class="orca-chat-home-ico" title="主聊天 (Home)">${SVG_HOME_ICON}</span>` : ''}
-            <span class="orca-chat-topbar-title" title="${esc(activeChat?.title || 'Home')}">${esc(activeChat?.title || 'Home')}</span>
-            <span class="orca-chat-context-pill">${esc(bot.name)} · ${esc(bot.host)}</span>
-            ${turnBadge}
-          </div>
-        </div>
-        <div class="orca-row">
-          <button type="button" class="orca-btn icon-only" id="btnReloadChat" title="刷新消息">↻</button>
-          <button type="button" class="orca-btn icon-only" id="btnModalOpenConfig" title="Bot 配置 / SOUL / MCP">⚙</button>
-          <button type="button" class="orca-btn" id="btnFocusOrcaBot" title="在 Orca 原生窗口打开">↗ 在 Orca 打开</button>
-          <button type="button" class="orca-btn ghost icon-only" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
-        </div>
-      </div>
-      <div class="orca-chat-body" id="chatModalScrollBody">
-        <div class="orca-chat-stream">
-          ${transcriptHtml}
-          ${liveTelemetryHtml}
-          ${pinnedNeeds}
-        </div>
-      </div>
-      <div class="orca-chat-composer-lg">
-        <div class="orca-chat-composer-inner">
-          ${runningPillHtml}
-          <div class="orca-native-composer-card" id="composerDropZone">
-            <div class="orca-attach-strip" id="composerAttachStrip" style="${state.pendingAttachments.length > 0 ? 'display:flex' : 'display:none'}">${renderPendingAttachmentsInner()}</div>
-            <textarea id="chatComposerInput" class="orca-native-composer-input" rows="2" placeholder="有问题尽管问，@ 或 /" ${!state.selectedChatId ? 'disabled' : ''}></textarea>
-            <div class="orca-native-composer-bar">
-              <div class="orca-native-composer-meta">
-                <button type="button" class="orca-composer-attach-btn" id="btnAddAttachment" title="添加图片或文件 (支持粘贴/拖拽)" ${!state.selectedChatId ? 'disabled' : ''}>＋</button>
-                <span class="orca-composer-shield-btn" title="标准权限与沙盒保护 · 支持剪贴板粘贴与拖拽上传">${SVG_SHIELD_ICON}</span>
-              </div>
-              <div class="orca-native-composer-actions">
-                <span class="orca-composer-meta-pill"><span class="orca-composer-meta-dot"></span>${esc(modelMetaLabel)}</span>
-                <span class="orca-composer-ring" title="实时上下文状态">${SVG_PROGRESS_RING}</span>
-                <button type="button" class="orca-composer-stop-btn" id="btnStopSession" data-can-stop="${isChatWorking ? '1' : '0'}" title="停止当前运行回合" style="display:${showStopInitial ? 'inline-flex' : 'none'}"><span class="orca-composer-stop-sq"></span></button>
-                <button type="button" class="orca-composer-send-circle" id="btnSendChat" title="发送消息 (Enter)" style="display:${showStopInitial ? 'none' : 'inline-flex'}" ${!state.selectedChatId || state.chatSending ? 'disabled' : ''}>↑</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `
-  } else if (state.chatModalView === 'draft-chat') {
-    mainHtml = `
-      <div class="orca-chat-topbar">
-        <div class="orca-chat-topbar-left">
-          ${renderBotAvatarHtml(bot, 30, state.avatarCache)}
-          <span class="orca-card-badge live">新聊天</span>
-          <input type="text" class="orca-chat-draft-title-input" id="draftChatTitleInput" value="${esc(state.draftChatTitle)}" placeholder="可选标题（留空按首句自动命名）" />
-          <span class="orca-chat-context-pill">${esc(bot.name)} · ${esc(bot.host)}</span>
-        </div>
-        <div class="orca-row">
-          <button type="button" class="orca-btn ghost icon-only" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
-        </div>
-      </div>
-      <div class="orca-chat-body" id="chatModalScrollBody">
-        <div class="orca-chat-empty-draft">
-          ${renderBotAvatarHtml(bot, 56, state.avatarCache)}
-          <div style="font-size:16px;font-weight:600;color:var(--fg)">与「${esc(bot.name)}」开启新聊天</div>
-          <div style="font-size:13px;line-height:1.65">
-            在下方输入首条消息并发送，将通过 <code>orca orchestration send --chat new</code> 真实创建独立聊天会话并实时追踪回复。
-          </div>
-        </div>
-      </div>
-      <div class="orca-chat-composer-lg">
-        <div class="orca-chat-composer-inner">
-          <div class="orca-native-composer-card">
-            <textarea id="chatComposerInput" class="orca-native-composer-input" rows="2" placeholder="输入第一句话开启新聊天…">${esc(state.draftChatBody)}</textarea>
-            <div class="orca-native-composer-bar">
-              <div class="orca-native-composer-meta">
-                <span class="orca-composer-meta-pill"><span class="orca-composer-meta-dot"></span>${esc(bot.agent || 'agent')}</span>
-                <span class="orca-composer-meta-pill">--chat new</span>
-              </div>
-              <div class="orca-native-composer-actions">
-                <span class="orca-composer-kbd-hint">Enter 创建并发送</span>
-                <button type="button" class="orca-composer-send-circle" id="btnSendDraftChat" title="创建并发送" ${state.chatSending ? 'disabled' : ''}>↑</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    `
-  } else if (state.chatModalView === 'worker') {
+    nextHtml = `${transcriptHtml}${optHtml}${liveTelemetryHtml}${pinnedNeeds}${swrFoot}`
+  } else {
     const found = findWorker(state.chatModalEntityId)
     const w = found?.worker
     const wh = state.workerHistory
-    const effectiveState = wh?.workerStatus || w?.state || 'settled'
-    const isWorking = wh?.turnState === 'working' || wh?.outcome === 'in_progress' || state.workerSending || w?.state === 'working'
-    const canReply = wh ? Boolean(wh.canReply) : Boolean(w?.isActive || w?.orcaSessionId)
+    const targetKey = `worker::${bot.key}::${state.chatModalEntityId}`
+    const opt = state.optimisticPending?.targetKey === targetKey ? state.optimisticPending : null
+    const isWorking = Boolean(
+      wh?.turnState === 'working' || wh?.outcome === 'in_progress' || state.workerSending || opt || w?.state === 'working'
+    )
 
-    const statusBadge =
-      isWorking
-        ? '<span class="orca-card-badge live"><span class="orca-dot"></span>运行中</span>'
-        : effectiveState === 'blocked' || effectiveState === 'waiting'
-          ? '<span class="orca-card-badge needs">等待中</span>'
-          : effectiveState === 'failed'
-            ? '<span class="orca-card-badge fail">异常</span>'
-            : '<span class="orca-host-tag">已完成</span>'
+    sig = computeStreamSignature({
+      view: 'worker',
+      targetId: state.chatModalEntityId,
+      loading: state.workerLoading,
+      history: wh,
+      isWorking,
+      optimistic: opt,
+      subagents: w?.subagents || []
+    })
+    if (!opts.forcePatch && sig === state.lastStreamSignature) {
+      if (isWorking) ensureElapsedTickerRunning()
+      return
+    }
+    state.lastStreamSignature = sig
+    isLiveActive = isWorking
 
-    const liveTelemetryHtml = renderLiveTelemetryBlock(wh, isWorking)
-
+    const liveTelemetryHtml = !opt ? renderLiveTelemetryBlock(wh, isWorking) : ''
     let transcriptHtml = ''
-    if (state.workerLoading && !wh) {
+    if (state.workerLoading && !wh && !opt) {
       transcriptHtml = '<div class="orca-muted" style="text-align:center;padding:56px 0">正在读取 Worker 对话记录…</div>'
     } else {
       transcriptHtml = renderTranscriptMessages(wh?.entries || [], {
         activeLabel: w?.title || 'Worker',
         isWorking,
         suppressTrailingWork: Boolean(liveTelemetryHtml && isWorking),
-        emptyText: '该 Worker 暂无对话记录。'
+        emptyText: '该 Worker 暂无对话记录。',
+        mdOpts,
+        hasOptimistic: Boolean(opt)
       })
     }
 
-    // 1:1 Orca lightweight collapsible worker context row: `[avatar] 任务 Bot名 Worker标题 ›`
-    const workerCtxRowHtml = `
-      <details class="orca-worker-ctx-row">
+    const optHtml = opt ? renderOptimisticPendingHtml(opt, mdOpts) : ''
+    const subagentFootHtml =
+      (w?.subagents || []).length > 0
+        ? `
+          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding-top:4px">
+            <span class="orca-muted" style="font-size:11px">子 Agent:</span>
+            ${w.subagents
+              .map(
+                (s) => `<button type="button" class="orca-btn" style="height:24px;font-size:11px;padding:0 9px" data-modal-sub="${esc(s.id)}">${esc(s.role)} · ${esc(s.status)}</button>`
+              )
+              .join('')}
+          </div>
+        `
+        : ''
+    const swrFoot =
+      state.workerLoading && wh?._isSwrSeed
+        ? '<div class="orca-swr-stream-foot"><span class="orca-think-spinner" style="width:11px;height:11px"></span><span>正在拉取完整 Worker 轨迹…</span></div>'
+        : ''
+    nextHtml = `${transcriptHtml}${optHtml}${liveTelemetryHtml}${subagentFootHtml}${swrFoot}`
+  }
+
+  // Smart sticky-bottom scroll snapshot BEFORE patching stream DOM
+  const prevDistFromBottom = scrollBody.scrollHeight - scrollBody.scrollTop - scrollBody.clientHeight
+  const wasNearBottom = prevDistFromBottom <= 100
+  const savedScrollTop = scrollBody.scrollTop
+
+  // Preserve open state of every `<details data-detail-key="...">` inside stream
+  const openDetailKeys = new Set()
+  mount.querySelectorAll('details[data-detail-key][open]').forEach((d) => {
+    openDetailKeys.add(d.dataset.detailKey)
+  })
+
+  // ONLY update `#chatStreamMount` — NEVER touch `#chatModalFooter` or `#chatComposerInput`!
+  mount.innerHTML = nextHtml
+
+  if (openDetailKeys.size > 0) {
+    mount.querySelectorAll('details[data-detail-key]').forEach((d) => {
+      if (openDetailKeys.has(d.dataset.detailKey)) d.open = true
+    })
+  }
+
+  bindStreamEvents(bot)
+  hydrateChatImages(bot.environment)
+  updateChatPositionRail()
+
+  if (opts.forceScrollBottom || wasNearBottom) {
+    scrollChatBottom(Boolean(opts.smoothScroll))
+  } else {
+    scrollBody.scrollTop = savedScrollTop
+    state.hasUnreadBelow = true
+    document.getElementById('btnJumpChatBottom')?.classList.add('is-visible')
+  }
+
+  if (isLiveActive || mount.querySelector('[data-live-active="1"]')) {
+    ensureElapsedTickerRunning()
+  }
+}
+
+function mountPersistentChatOrWorkerShell(bot, mountKey) {
+  const isWorker = state.chatModalView === 'worker'
+  const activeChat = !isWorker
+    ? (bot.chats || []).find((c) => c.id === state.selectedChatId) || (bot.chats || []).find((c) => c.home) || (bot.chats || [])[0] || null
+    : null
+  const found = isWorker ? findWorker(state.chatModalEntityId) : null
+  const w = found?.worker || null
+  const wh = isWorker ? state.workerHistory : null
+  const canReply = isWorker ? (wh ? Boolean(wh.canReply) : Boolean(w?.isActive || w?.orcaSessionId)) : true
+
+  const headerTitle = isWorker ? w?.title || 'Worker' : activeChat?.home ? bot.name : activeChat?.title || bot.name
+  const headerSub = isWorker ? `${bot.name} · ${bot.host}` : activeChat?.home ? `${bot.host} · Home` : `${bot.name} · ${bot.host}`
+  const mm = resolveDisplayModelMeta(bot, w, isWorker ? wh : state.chatHistory)
+  const modelMetaLabel = [mm.modelLabel || mm.agentName, mm.effortLabel].filter(Boolean).join(' ')
+
+  const workerCtxRowHtml = isWorker
+    ? `
+      <details class="orca-worker-ctx-row" id="chatWorkerCtxRow">
         <summary>
-          ${renderBotAvatarHtml(bot, 18, state.avatarCache)}
+          <span id="workerCtxAvatarSlot">${renderBotAvatarHtml(bot, 18, state.avatarCache)}</span>
           <span>任务</span>
           <span class="orca-worker-ctx-bot">${esc(bot.name)}</span>
           <span class="orca-worker-ctx-title" title="${esc(w?.title || 'Worker')}">${esc(w?.title || 'Worker')}</span>
@@ -2415,76 +3125,151 @@ function renderChatModal() {
         </div>
       </details>
     `
+    : ''
 
-    const subagentFootHtml =
-      (w?.subagents || []).length > 0
-        ? `
-          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding-top:4px">
-            <span class="orca-muted" style="font-size:11px">子 Agent:</span>
-            ${w.subagents
-              .map(
-                (s) => `<button type="button" class="orca-btn" style="height:24px;font-size:11px;padding:0 9px" data-modal-sub="${esc(s.id)}">${esc(s.role)} · ${esc(s.status)}</button>`
-              )
-              .join('')}
+  const openNativeBtn = isWorker
+    ? w?.workspaceId || w?.orcaSessionId
+      ? '<button type="button" class="orca-text-ghost" id="btnFocusWorkerOrca" title="在 Orca 中聚焦">↗ 在 Orca 打开</button>'
+      : ''
+    : '<button type="button" class="orca-text-ghost" id="btnFocusOrcaBot" title="在 Orca 原生窗口打开">↗ 在 Orca 打开</button>'
+
+  el.chatModal.innerHTML = `
+    <div class="orca-chat-topbar" id="chatModalHeader">
+      <div class="orca-chat-topbar-left">
+        <span id="chatHeaderAvatarSlot">${renderBotAvatarHtml(bot, 26, state.avatarCache)}</span>
+        <div class="orca-chat-topbar-title-wrap">
+          <span class="orca-chat-topbar-title" id="chatHeaderTitle" title="${esc(headerTitle)}">${esc(headerTitle)}</span>
+          <span class="orca-chat-header-sep">·</span>
+          <span class="orca-chat-header-sub">${esc(headerSub)}</span>
+          <span id="chatHeaderStatusSlot"></span>
+          <span class="orca-swr-sync-pill" id="chatSwrSyncBadge" style="display:none">同步中…</span>
+        </div>
+      </div>
+      <div class="orca-chat-topbar-actions">
+        <button type="button" class="orca-icon-ghost" id="${isWorker ? 'btnReloadWorkerChat' : 'btnReloadChat'}" title="刷新消息">↻</button>
+        <button type="button" class="orca-icon-ghost" id="btnModalOpenConfig" title="Bot 配置 / SOUL / MCP">⚙</button>
+        ${openNativeBtn}
+        <button type="button" class="orca-icon-ghost" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
+      </div>
+    </div>
+    ${workerCtxRowHtml}
+    <div class="orca-chat-body-wrap">
+      <div class="orca-chat-body" id="chatModalScrollBody">
+        <div class="orca-chat-stream" id="chatStreamMount"></div>
+      </div>
+      <nav class="orca-msg-rail" id="chatPositionRail" aria-label="消息位置导航"></nav>
+      <button type="button" class="orca-jump-bottom-btn" id="btnJumpChatBottom" title="回到底部">↓ 最新消息</button>
+    </div>
+    <div class="orca-chat-composer-lg" id="chatModalFooter">
+      <div class="orca-chat-composer-inner">
+        ${isWorker ? '' : '<div id="runningWorkersSlot"></div>'}
+        <div class="orca-native-composer-card" id="composerDropZone" style="${canReply ? 'display:flex' : 'display:none'}">
+          <div class="orca-attach-strip" id="composerAttachStrip" style="${state.pendingAttachments.length > 0 ? 'display:flex' : 'display:none'}">${renderPendingAttachmentsInner()}</div>
+          <textarea id="chatComposerInput" class="orca-native-composer-input" rows="2" placeholder="有问题尽管问，@ 或 /" ${!isWorker && !state.selectedChatId ? 'disabled' : ''}></textarea>
+          <div class="orca-native-composer-bar">
+            <div class="orca-native-composer-meta">
+              <button type="button" class="orca-composer-attach-btn" id="btnAddAttachment" title="添加图片或文件 (支持粘贴/拖拽)" ${!isWorker && !state.selectedChatId ? 'disabled' : ''}>＋</button>
+              <span class="orca-composer-shield-btn" title="${isWorker ? 'Worker 受控执行 · 支持剪贴板粘贴与拖拽上传' : '标准权限与沙盒保护 · 支持剪贴板粘贴与拖拽上传'}">${SVG_SHIELD_ICON}</span>
+            </div>
+            <div class="orca-native-composer-actions">
+              <span class="orca-composer-meta-pill" id="composerModelMetaPill"><span class="orca-composer-meta-dot"></span><span id="composerModelMetaText">${esc(modelMetaLabel)}</span></span>
+              <span class="orca-composer-ring" title="实时上下文状态">${SVG_PROGRESS_RING}</span>
+              <button type="button" class="orca-composer-stop-btn" id="btnStopSession" data-can-stop="0" title="${isWorker ? '停止当前 Worker' : '停止当前运行回合'}" style="display:none"><span class="orca-composer-stop-sq"></span></button>
+              <button type="button" class="orca-composer-send-circle" id="${isWorker ? 'btnSendWorkerMsg' : 'btnSendChat'}" title="${isWorker ? '发送补充指令 (Enter)' : '发送消息 (Enter)'}">↑</button>
+            </div>
           </div>
-        `
-        : ''
+        </div>
+        ${isWorker ? `<div class="orca-readonly-footer" id="workerReadonlyBanner" style="${canReply ? 'display:none' : 'display:block'}">该 Worker 已结束并释放（只读会话记录）</div>` : ''}
+      </div>
+    </div>
+  `
 
-    const mm = resolveDisplayModelMeta(bot, w, wh)
+  state.modalMountKey = mountKey
+  state.lastStreamSignature = null
+  state.lastHeaderSignature = null
+  state.lastRunningPillSignature = null
+  bindPersistentChatOrWorkerEvents(bot)
+}
+
+function renderChatModal(opts = {}) {
+  const bot = findBot(state.chatModalBotKey)
+  if (!bot) {
+    el.chatModalBackdrop.classList.remove('is-open')
+    state.modalMountKey = null
+    return
+  }
+
+  el.chatModalBackdrop.classList.add('is-open')
+
+  const targetMountKey = getCurrentModalMountKey(bot)
+
+  // Persistent 3-part zero-flicker path for `chat` and `worker` views!
+  if (state.chatModalView === 'chat' || state.chatModalView === 'worker') {
+    const needsMount = opts.forceRemount || state.modalMountKey !== targetMountKey || !document.getElementById('chatStreamMount')
+    if (needsMount) {
+      mountPersistentChatOrWorkerShell(bot, targetMountKey)
+    }
+    patchChatModalHeader(bot)
+    patchChatModalStream(bot, {
+      forcePatch: needsMount,
+      forceScrollBottom: Boolean(opts.forceScrollBottom),
+      smoothScroll: Boolean(opts.smoothScroll)
+    })
+    return
+  }
+
+  // Non-streaming static views (`draft-chat`, `subagent`, `config`)
+  state.modalMountKey = targetMountKey
+  state.lastStreamSignature = null
+  state.lastHeaderSignature = null
+  state.lastRunningPillSignature = null
+
+  const hiddenSet = new Set(state.layout.hiddenChatIds || [])
+  const allUnclosedChats = (bot.chats || []).filter((c) => !c.closed)
+  const hiddenCountForBot = allUnclosedChats.filter((c) => !c.home && hiddenSet.has(c.id)).length
+  let mainHtml = ''
+
+  if (state.chatModalView === 'draft-chat') {
+    const mm = resolveDisplayModelMeta(bot, null, null)
     const modelMetaLabel = [mm.modelLabel || mm.agentName, mm.effortLabel].filter(Boolean).join(' ')
-    const showStopInitial = isWorking && state.pendingAttachments.length === 0
-
-    const footerHtml = canReply
-      ? `
-        <div class="orca-chat-composer-lg">
-          <div class="orca-chat-composer-inner">
-            <div class="orca-native-composer-card" id="composerDropZone">
-              <div class="orca-attach-strip" id="composerAttachStrip" style="${state.pendingAttachments.length > 0 ? 'display:flex' : 'display:none'}">${renderPendingAttachmentsInner()}</div>
-              <textarea id="workerComposerInput" class="orca-native-composer-input" rows="2" placeholder="有问题尽管问，@ 或 /"></textarea>
-              <div class="orca-native-composer-bar">
-                <div class="orca-native-composer-meta">
-                  <button type="button" class="orca-composer-attach-btn" id="btnAddAttachment" title="添加图片或文件 (支持粘贴/拖拽)">＋</button>
-                  <span class="orca-composer-shield-btn" title="Worker 受控执行 · 支持剪贴板粘贴与拖拽上传">${SVG_SHIELD_ICON}</span>
-                </div>
-                <div class="orca-native-composer-actions">
-                  <span class="orca-composer-meta-pill"><span class="orca-composer-meta-dot"></span>${esc(modelMetaLabel)}</span>
-                  <span class="orca-composer-ring" title="Worker 实时上下文">${SVG_PROGRESS_RING}</span>
-                  <button type="button" class="orca-composer-stop-btn" id="btnStopSession" data-can-stop="${isWorking ? '1' : '0'}" title="停止当前 Worker" style="display:${showStopInitial ? 'inline-flex' : 'none'}"><span class="orca-composer-stop-sq"></span></button>
-                  <button type="button" class="orca-composer-send-circle" id="btnSendWorkerMsg" title="发送补充指令" style="display:${showStopInitial ? 'none' : 'inline-flex'}" ${state.workerSending ? 'disabled' : ''}>↑</button>
-                </div>
+    mainHtml = `
+      <div class="orca-chat-topbar" id="chatModalHeader">
+        <div class="orca-chat-topbar-left">
+          ${renderBotAvatarHtml(bot, 26, state.avatarCache)}
+          <span class="orca-chat-status-inline is-live">新聊天</span>
+          <input type="text" class="orca-chat-draft-title-input" id="draftChatTitleInput" value="${esc(state.draftChatTitle)}" placeholder="可选标题（留空按首句自动命名）" />
+          <span class="orca-chat-header-sub">${esc(bot.name)} · ${esc(bot.host)}</span>
+        </div>
+        <div class="orca-chat-topbar-actions">
+          <button type="button" class="orca-icon-ghost" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
+        </div>
+      </div>
+      <div class="orca-chat-body" id="chatModalScrollBody">
+        <div class="orca-chat-empty-draft">
+          ${renderBotAvatarHtml(bot, 56, state.avatarCache)}
+          <div style="font-size:16px;font-weight:600;color:var(--fg)">与「${esc(bot.name)}」开启新聊天</div>
+          <div style="font-size:13px;line-height:1.65">
+            在下方输入首条消息并发送，将通过 <code>orca orchestration send --chat new</code> 真实创建独立聊天会话并实时追踪回复。
+          </div>
+        </div>
+      </div>
+      <div class="orca-chat-composer-lg" id="chatModalFooter">
+        <div class="orca-chat-composer-inner">
+          <div class="orca-native-composer-card">
+            <textarea id="chatComposerInput" class="orca-native-composer-input" rows="2" placeholder="输入第一句话开启新聊天…">${esc(state.draftChatBody)}</textarea>
+            <div class="orca-native-composer-bar">
+              <div class="orca-native-composer-meta">
+                <span class="orca-composer-meta-pill"><span class="orca-composer-meta-dot"></span>${esc(modelMetaLabel)}</span>
+                <span class="orca-composer-meta-pill">--chat new</span>
+              </div>
+              <div class="orca-native-composer-actions">
+                <span class="orca-composer-kbd-hint">Enter 创建并发送</span>
+                <button type="button" class="orca-composer-send-circle" id="btnSendDraftChat" title="创建并发送" ${state.chatSending ? 'disabled' : ''}>↑</button>
               </div>
             </div>
           </div>
         </div>
-      `
-      : '<div class="orca-readonly-footer">该 Worker 已结束并释放（只读会话记录）</div>'
-
-    mainHtml = `
-      <div class="orca-chat-topbar">
-        <div class="orca-chat-topbar-left">
-          ${renderBotAvatarHtml(bot, 30, state.avatarCache)}
-          <div class="orca-chat-topbar-title-wrap">
-            <span class="orca-chat-topbar-title" title="${esc(w?.title || 'Worker')}">${esc(w?.title || 'Worker')}</span>
-            <span class="orca-chat-context-pill">Worker · ${esc(w?.agent || bot.agent || 'agent')}</span>
-            ${statusBadge}
-          </div>
-        </div>
-        <div class="orca-row">
-          <button type="button" class="orca-btn icon-only" id="btnReloadWorkerChat" title="刷新 Worker 记录">↻</button>
-          <button type="button" class="orca-btn icon-only" id="btnModalOpenConfig" title="所属 Bot 配置">⚙</button>
-          ${w?.workspaceId || w?.orcaSessionId ? '<button type="button" class="orca-btn" id="btnFocusWorkerOrca" title="在 Orca 中聚焦">↗ 在 Orca 打开</button>' : ''}
-          <button type="button" class="orca-btn ghost icon-only" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
-        </div>
       </div>
-      ${workerCtxRowHtml}
-      <div class="orca-chat-body" id="chatModalScrollBody">
-        <div class="orca-chat-stream">
-          ${transcriptHtml}
-          ${liveTelemetryHtml}
-          ${subagentFootHtml}
-        </div>
-      </div>
-      ${footerHtml}
     `
   } else if (state.chatModalView === 'subagent') {
     const found = findSubagent(state.chatModalEntityId)
@@ -2502,42 +3287,44 @@ function renderChatModal() {
     subEntries.push({ kind: 'message', role: 'assistant', text: metaLines.join('\n\n') })
 
     mainHtml = `
-      <div class="orca-chat-topbar">
+      <div class="orca-chat-topbar" id="chatModalHeader">
         <div class="orca-chat-topbar-left">
-          ${renderBotAvatarHtml(bot, 30, state.avatarCache)}
+          ${renderBotAvatarHtml(bot, 26, state.avatarCache)}
           <div class="orca-chat-topbar-title-wrap">
             <span class="orca-chat-topbar-title">${esc(s?.role || 'Subagent')}</span>
-            <span class="orca-chat-context-pill">Subagent · ${esc(s?.typeName || s?.source || 'agent')}</span>
-            <span class="orca-host-tag">${esc(s?.status || '')}</span>
+            <span class="orca-chat-header-sep">·</span>
+            <span class="orca-chat-header-sub">Subagent · ${esc(s?.typeName || s?.source || 'agent')}</span>
+            <span class="orca-chat-status-inline">${esc(s?.status || '')}</span>
           </div>
         </div>
-        <div class="orca-row">
-          ${found?.worker ? `<button type="button" class="orca-btn" id="btnBackToParentWorker" data-parent-worker="${esc(found.worker.id)}">← 返回父 Worker</button>` : ''}
-          <button type="button" class="orca-btn ghost icon-only" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
+        <div class="orca-chat-topbar-actions">
+          ${found?.worker ? `<button type="button" class="orca-text-ghost" id="btnBackToParentWorker" data-parent-worker="${esc(found.worker.id)}">← 返回父 Worker</button>` : ''}
+          <button type="button" class="orca-icon-ghost" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
         </div>
       </div>
       <div class="orca-chat-body" id="chatModalScrollBody">
-        <div class="orca-chat-stream">
+        <div class="orca-chat-stream" id="chatStreamMount">
           ${renderTranscriptMessages(subEntries, {
             activeLabel: s?.role || 'Subagent',
             isWorking: s?.status === 'working',
-            emptyText: '暂无 Subagent 详情。'
+            emptyText: '暂无 Subagent 详情。',
+            mdOpts: { resolveLocalImage: getImageResolverForEnv(bot.environment) }
           })}
         </div>
       </div>
-      <div class="orca-readonly-footer">Subagent 会话摘要（只读）</div>
+      <div class="orca-readonly-footer" id="chatModalFooter">Subagent 会话摘要（只读）</div>
     `
   } else {
     // Standalone 'config' view inside spacious Center Modal
     const models = state.botModelsData?.models || []
     const modelOpts = models.map((m) => `<option value="${esc(m.id)}">${esc(m.label)} (${esc(m.id)})</option>`).join('')
     const efforts = models[0]?.efforts || [
-      { value: 'low', label: 'Low' },
-      { value: 'medium', label: 'Medium' },
-      { value: 'high', label: 'High' },
-      { value: 'xhigh', label: 'Extra' }
+      { value: 'low', label: '低 (Low)' },
+      { value: 'medium', label: '中 (Medium)' },
+      { value: 'high', label: '高 (High)' },
+      { value: 'xhigh', label: '极高 (Extra)' }
     ]
-    const effortOpts = efforts.map((ef) => `<option value="${esc(ef.value)}">${esc(ef.label)}</option>`).join('')
+    const effortOpts = efforts.map((ef) => `<option value="${esc(ef.value)}">${esc(localizeEffortLabel(ef.value))} (${esc(ef.label)})</option>`).join('')
     const fileContent =
       state.botFileTab === 'SOUL.md'
         ? state.botFiles?.soulContent ?? bot.soulPreview ?? ''
@@ -2547,16 +3334,17 @@ function renderChatModal() {
     const inheritedTools = state.botTools?.inherited || []
 
     mainHtml = `
-      <div class="orca-chat-topbar">
+      <div class="orca-chat-topbar" id="chatModalHeader">
         <div class="orca-chat-topbar-left">
-          <button type="button" class="orca-btn" id="btnBackToChat">← 返回对话</button>
-          ${renderBotAvatarHtml(bot, 28, state.avatarCache)}
+          <button type="button" class="orca-text-ghost" id="btnBackToChat">← 返回对话</button>
+          ${renderBotAvatarHtml(bot, 26, state.avatarCache)}
           <span class="orca-chat-topbar-title">Bot 配置 · ${esc(bot.name)}</span>
-          <span class="orca-chat-context-pill">${esc(bot.host)}</span>
+          <span class="orca-chat-header-sep">·</span>
+          <span class="orca-chat-header-sub">${esc(bot.host)}</span>
         </div>
-        <div class="orca-row">
-          <button type="button" class="orca-btn" id="btnOpenNativeSettings">原生设置</button>
-          <button type="button" class="orca-btn ghost icon-only" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
+        <div class="orca-chat-topbar-actions">
+          <button type="button" class="orca-text-ghost" id="btnOpenNativeSettings">原生设置</button>
+          <button type="button" class="orca-icon-ghost" id="btnCloseChatModal" title="关闭 (Esc)">×</button>
         </div>
       </div>
       <div class="orca-chat-body">
@@ -2640,10 +3428,10 @@ function renderChatModal() {
   }
 
   el.chatModal.innerHTML = mainHtml
-  bindChatModalEvents(bot)
-  hydrateChatImages(bot.environment)
-  if (el.chatModal.querySelector('[data-live-active="1"]')) {
-    ensureElapsedTickerRunning()
+  bindStaticModalEvents(bot)
+  if (state.chatModalView === 'subagent') {
+    bindStreamEvents(bot)
+    hydrateChatImages(bot.environment)
   }
 }
 
@@ -2665,73 +3453,34 @@ function fallbackCopyText(text) {
   ta.remove()
 }
 
-function bindChatModalEvents(bot) {
+function bindPersistentChatOrWorkerEvents(bot) {
   document.getElementById('btnCloseChatModal')?.addEventListener('click', closeChatModal)
 
-  // Markdown code-block copy buttons & assistant message copy buttons
-  el.chatModal.querySelectorAll('[data-copy-code]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation()
-      const codeEl = btn.closest('.orca-md-code-block')?.querySelector('pre code')
-      const codeText = codeEl?.textContent ?? ''
-      void copyTextToClipboard(codeText).then(() => {
-        btn.classList.add('is-copied')
-        btn.textContent = '已复制'
-        setTimeout(() => {
-          btn.classList.remove('is-copied')
-          btn.textContent = '复制'
-        }, 1600)
+  // Scroll body passive listener for position rail + smart sticky-bottom tracking
+  const scrollBody = document.getElementById('chatModalScrollBody')
+  scrollBody?.addEventListener('scroll', () => {
+    if (!railScrollRaf) {
+      railScrollRaf = window.requestAnimationFrame(() => {
+        railScrollRaf = 0
+        syncPositionRailActive()
       })
-    })
+    }
+  }, { passive: true })
+
+  document.getElementById('btnJumpChatBottom')?.addEventListener('click', () => {
+    scrollChatBottom(true)
   })
-  el.chatModal.querySelectorAll('[data-copy-msg]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation()
-      const msgEl = btn.closest('.orca-msg-assistant-wrap')?.querySelector('.orca-msg-assistant')
-      const text = msgEl?.innerText ?? msgEl?.textContent ?? ''
-      void copyTextToClipboard(text).then(() => {
-        btn.classList.add('is-copied')
-        const lbl = btn.querySelector('span')
-        if (lbl) lbl.textContent = '已复制'
-        setTimeout(() => {
-          btn.classList.remove('is-copied')
-          if (lbl) lbl.textContent = '复制'
-        }, 1600)
-      })
-    })
-  })
-  // Auto-grow native composer textarea + dynamic ■/↑ toggle + paste/drop/pick attachments
-  el.chatModal.querySelectorAll('.orca-native-composer-input').forEach((ta) => {
-    ta.addEventListener('input', () => {
-      ta.style.height = 'auto'
-      ta.style.height = `${Math.min(180, Math.max(38, ta.scrollHeight))}px`
+
+  // Auto-grow persistent composer textarea + dynamic ■/↑ toggle
+  const composer = document.getElementById('chatComposerInput')
+  if (composer) {
+    composer.addEventListener('input', () => {
+      composer.style.height = 'auto'
+      composer.style.height = `${Math.min(180, Math.max(38, composer.scrollHeight))}px`
       syncComposerActionButtons()
     })
-    ta.addEventListener('paste', (e) => {
-      const items = Array.from(e.clipboardData?.items || [])
-      const files = items.filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean)
-      if (files.length > 0) {
-        e.preventDefault()
-        addFilesAsPendingAttachments(files)
-      }
-    })
-  })
-  // Floating `[⋮⋮ N 个运行中 ⌃]` capsule above Chat Composer
-  document.getElementById('btnJumpRunningWorker')?.addEventListener('click', (e) => {
-    e.stopPropagation()
-    const singleWid = e.currentTarget?.dataset?.singleWorker
-    if (singleWid) {
-      openWorkerInModal(singleWid)
-      return
-    }
-    document.getElementById('runningWorkersPop')?.classList.toggle('is-open')
-  })
-  el.chatModal.querySelectorAll('[data-jump-worker]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation()
-      openWorkerInModal(btn.dataset.jumpWorker)
-    })
-  })
+  }
+
   // Safe confirmed Stop button `■` for active Chat / Worker
   document.getElementById('btnStopSession')?.addEventListener('click', async () => {
     const isWorkerView = state.chatModalView === 'worker'
@@ -2754,39 +3503,11 @@ function bindChatModalEvents(bot) {
       else if (state.selectedChatId) void loadBotChatHistory(bot, state.selectedChatId, true)
     }
   })
+
   document.getElementById('btnAddAttachment')?.addEventListener('click', () => {
     el.chatAttachFileInput?.click()
   })
-  const dropZone = document.getElementById('composerDropZone')
-  if (dropZone) {
-    dropZone.addEventListener('dragover', (e) => {
-      e.preventDefault()
-      dropZone.classList.add('is-drop-active')
-    })
-    dropZone.addEventListener('dragleave', () => {
-      dropZone.classList.remove('is-drop-active')
-    })
-    dropZone.addEventListener('drop', (e) => {
-      e.preventDefault()
-      dropZone.classList.remove('is-drop-active')
-      if (e.dataTransfer?.files?.length) addFilesAsPendingAttachments(e.dataTransfer.files)
-    })
-  }
   patchAttachmentStripUI()
-
-  document.getElementById('btnBackToChat')?.addEventListener('click', () => {
-    const ret = state.chatModalReturnView
-    state.chatModalReturnView = null
-    if (ret?.view === 'worker' && ret.entityId) {
-      openWorkerInModal(ret.entityId)
-      return
-    }
-    const cid = ret?.chatId || state.selectedChatId || bot.chats?.find((c) => c.home)?.id || bot.chats?.[0]?.id || null
-    state.chatModalView = 'chat'
-    state.selectedChatId = cid
-    renderChatModal()
-    if (cid) void loadBotChatHistory(bot, cid)
-  })
 
   document.getElementById('btnModalOpenConfig')?.addEventListener('click', () => {
     stopChatPolling()
@@ -2796,7 +3517,7 @@ function bindChatModalEvents(bot) {
       chatId: state.selectedChatId
     }
     state.chatModalView = 'config'
-    renderChatModal()
+    renderChatModal({ forceRemount: true })
     void loadBotConfigData(bot)
   })
 
@@ -2804,24 +3525,11 @@ function bindChatModalEvents(bot) {
     void openBotInOrcaNative(bot, state.selectedChatId)
   })
   document.getElementById('btnReloadChat')?.addEventListener('click', () => {
-    if (state.selectedChatId) void loadBotChatHistory(bot, state.selectedChatId)
+    if (state.selectedChatId) void loadBotChatHistory(bot, state.selectedChatId, false)
   })
-
-  // Restore hidden chats (available in Bot Config)
-  document.getElementById('btnRestoreHiddenChats')?.addEventListener('click', () => {
-    const botChatIds = new Set((bot.chats || []).map((c) => c.id))
-    state.layout.hiddenChatIds = (state.layout.hiddenChatIds || []).filter((id) => !botChatIds.has(id))
-    applyCollisionAvoidance(bot.key)
-    persistLayoutDebounced()
-    renderCanvas()
-    renderChatModal()
-    showToast('已恢复画布上隐藏的聊天')
-  })
-
-  // Worker & Subagent actions
   document.getElementById('btnReloadWorkerChat')?.addEventListener('click', () => {
     const found = findWorker(state.chatModalEntityId)
-    if (found?.worker) void loadWorkerChatHistory(bot, found.worker)
+    if (found?.worker) void loadWorkerChatHistory(bot, found.worker, false)
   })
   document.getElementById('btnFocusWorkerOrca')?.addEventListener('click', async () => {
     const w = findWorker(state.chatModalEntityId)?.worker
@@ -2849,99 +3557,292 @@ function bindChatModalEvents(bot) {
     const res = await requestWorker('swarm.focusTarget', { kind: 'terminal', terminalId: w.terminalId }).catch((e) => ({ message: String(e) }))
     showToast(res.message)
   })
-  el.chatModal.querySelectorAll('[data-modal-sub]').forEach((btn) => {
-    btn.addEventListener('click', () => openSubagentInModal(btn.dataset.modalSub))
-  })
-  document.getElementById('btnBackToParentWorker')?.addEventListener('click', (e) => {
-    const pid = e.currentTarget?.dataset?.parentWorker
-    if (pid) openWorkerInModal(pid)
-  })
 
-  // Inline Needs-You answers inside chat modal
-  el.chatModal.querySelectorAll('[data-needs-choose]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const [, uid, idxStr] = btn.dataset.needsChoose.split(':')
-      const item = (bot.items || []).find((i) => i.uid === uid)
-      const opt = item?.questionOptions?.[Number(idxStr)]
-      if (item && opt) void executeNeedsYouAnswer(bot, item, opt.value)
-    })
-  })
-  el.chatModal.querySelectorAll('[data-needs-custom-submit]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const [prefix, uid] = btn.dataset.needsCustomSubmit.split(':')
-      const item = (bot.items || []).find((i) => i.uid === uid)
-      const inp = document.getElementById(`needsCustom_${prefix}_${uid}`)
-      if (item && inp?.value.trim()) void executeNeedsYouAnswer(bot, item, inp.value.trim())
-    })
-  })
-
-  // Existing Chat Composer
-  const composer = document.getElementById('chatComposerInput')
   if (state.chatModalView === 'chat') {
     const doSendChat = async () => {
-      const rawText = (composer?.value || '').trim()
-      if ((!rawText && state.pendingAttachments.length === 0) || !state.selectedChatId || state.chatSending) return
-      composer.value = ''
-      state.chatSending = true
+      const inp = document.getElementById('chatComposerInput')
+      const rawText = (inp?.value || '').trim()
+      const pendingSnapshot = [...state.pendingAttachments]
+      if ((!rawText && pendingSnapshot.length === 0) || !state.selectedChatId || state.chatSending) return
 
-      const up = await uploadPendingAttachmentsAndBuildText(bot, rawText)
+      const chatId = state.selectedChatId
+      const targetKey = `chat::${bot.key}::${chatId}`
+      const startedAtMs = Date.now()
+      state.chatSending = true
+      state.optimisticPending = {
+        targetKey,
+        text: rawText,
+        mediaPreviews: pendingSnapshot.filter((a) => a.isImage && a.previewUrl).map((a) => ({ previewUrl: a.previewUrl, fileName: a.fileName })),
+        fileNames: pendingSnapshot.filter((a) => !a.isImage).map((a) => a.fileName),
+        startedAtMs
+      }
+      // 0ms optimistic render — DO NOT clear composer.value or pendingAttachments until upload & send succeed!
+      patchChatModalHeader(bot)
+      patchChatModalStream(bot, { forceScrollBottom: true, smoothScroll: true })
+      syncComposerActionButtons()
+      inp?.focus()
+
+      const up = await uploadPendingAttachmentsAndBuildText(bot, rawText, pendingSnapshot)
       if (!up.ok) {
         state.chatSending = false
-        showToast(up.error || '附件上传失败', 4000)
+        state.optimisticPending = null
+        patchChatModalHeader(bot)
+        patchChatModalStream(bot)
+        syncComposerActionButtons()
+        showToast(up.error || '附件上传失败', 4500)
+        inp?.focus()
         return
       }
       const text = up.text
-      if (!state.chatHistory) {
-        state.chatHistory = { ok: true, chatId: state.selectedChatId, agent: bot.agent, turnState: 'working', entries: [] }
+
+      const commitSentMessage = () => {
+        if (inp && inp.value.trim() === rawText) {
+          inp.value = ''
+          inp.style.height = 'auto'
+        }
+        if (pendingSnapshot.length > 0) {
+          const sentIds = new Set(pendingSnapshot.map((a) => a.id))
+          state.pendingAttachments = state.pendingAttachments.filter((a) => !sentIds.has(a.id))
+          patchAttachmentStripUI()
+        }
+        if (!state.chatHistory) {
+          state.chatHistory = { ok: true, chatId, agent: bot.agent, turnState: 'working', entries: [] }
+        }
+        state.chatHistory = {
+          ...state.chatHistory,
+          _isSwrSeed: false,
+          turnState: 'working',
+          startedAtMs,
+          entries: [...(state.chatHistory.entries || []), { kind: 'message', role: 'user', text, timestamp: startedAtMs }]
+        }
+        state.chatCache[`${bot.environment}::${chatId}`] = state.chatHistory
+        state.optimisticPending = null
+        state.chatSending = false
+        patchChatModalHeader(bot)
+        patchChatModalStream(bot, { forceScrollBottom: true, smoothScroll: true })
+        syncComposerActionButtons()
+        inp?.focus()
       }
-      state.chatHistory.entries = [...(state.chatHistory.entries || []), { kind: 'message', role: 'user', text, timestamp: Date.now() }]
-      state.chatHistory.turnState = 'working'
-      renderChatModal()
-      scrollChatBottom(true)
 
       if (state.demoMode || !hasOrca) {
+        commitSentMessage()
         setTimeout(() => {
-          state.chatSending = false
-          if (state.chatHistory) {
-            state.chatHistory.turnState = 'done'
-            state.chatHistory.entries.push({
-              kind: 'message',
-              role: 'assistant',
-              text: `收到：「${text}」。在真实 Orca 环境中会通过 \`orca agent send\` 直接送达 **${bot.name}** 并实时刷新回复。`
-            })
+          if (state.chatHistory && state.chatHistory.chatId === chatId) {
+            state.chatHistory = {
+              ...state.chatHistory,
+              turnState: 'done',
+              entries: [
+                ...(state.chatHistory.entries || []),
+                {
+                  kind: 'message',
+                  role: 'assistant',
+                  timestamp: Date.now(),
+                  text: `收到：「${text}」。在真实 Orca 环境中会通过 \`orca agent send\` 直接送达 **${bot.name}** 并实时刷新回复。`
+                }
+              ]
+            }
+            state.chatCache[`${bot.environment}::${chatId}`] = state.chatHistory
+            patchChatModalHeader(bot)
+            patchChatModalStream(bot, { smoothScroll: true })
+            syncComposerActionButtons()
           }
-          renderChatModal()
-          scrollChatBottom()
         }, 480)
         return
       }
 
       try {
         const res = await requestWorker('swarm.sendChat', {
-          chatId: state.selectedChatId,
+          chatId,
           environment: bot.environment,
           text
         })
-        state.chatSending = false
-        if (!res.ok) {
-          showToast(res.message)
-        } else {
-          startChatReplyPolling(bot, state.selectedChatId)
+        if (!res || !res.ok) {
+          state.chatSending = false
+          state.optimisticPending = null
+          patchChatModalHeader(bot)
+          patchChatModalStream(bot)
+          syncComposerActionButtons()
+          showToast(res?.message || '发送消息失败', 4500)
+          inp?.focus()
+          return
         }
-        renderChatModal()
+        commitSentMessage()
+        startChatReplyPolling(bot, chatId)
       } catch (err) {
         state.chatSending = false
-        showToast(`发送失败：${String(err)}`)
-        renderChatModal()
+        state.optimisticPending = null
+        patchChatModalHeader(bot)
+        patchChatModalStream(bot)
+        syncComposerActionButtons()
+        showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`, 4500)
+        inp?.focus()
       }
     }
-    document.getElementById('btnSendChat')?.addEventListener('click', doSendChat)
+
+    document.getElementById('btnSendChat')?.addEventListener('click', () => void doSendChat())
     composer?.addEventListener('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void doSendChat() }
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        void doSendChat()
+      }
     })
-  } else if (state.chatModalView === 'draft-chat') {
+  } else if (state.chatModalView === 'worker') {
+    const doSendWorker = async () => {
+      const inp = document.getElementById('chatComposerInput')
+      const found = findWorker(state.chatModalEntityId)
+      const worker = found?.worker
+      const rawText = (inp?.value || '').trim()
+      const pendingSnapshot = [...state.pendingAttachments]
+      if ((!rawText && pendingSnapshot.length === 0) || !worker || state.workerSending) return
+
+      const targetKey = `worker::${bot.key}::${worker.id}`
+      const startedAtMs = Date.now()
+      state.workerSending = true
+      state.optimisticPending = {
+        targetKey,
+        text: rawText,
+        mediaPreviews: pendingSnapshot.filter((a) => a.isImage && a.previewUrl).map((a) => ({ previewUrl: a.previewUrl, fileName: a.fileName })),
+        fileNames: pendingSnapshot.filter((a) => !a.isImage).map((a) => a.fileName),
+        startedAtMs
+      }
+      // 0ms optimistic render — preserve composer.value & pendingAttachments until upload & send succeed!
+      patchChatModalHeader(bot)
+      patchChatModalStream(bot, { forceScrollBottom: true, smoothScroll: true })
+      syncComposerActionButtons()
+      inp?.focus()
+
+      const up = await uploadPendingAttachmentsAndBuildText(bot, rawText, pendingSnapshot)
+      if (!up.ok) {
+        state.workerSending = false
+        state.optimisticPending = null
+        patchChatModalHeader(bot)
+        patchChatModalStream(bot)
+        syncComposerActionButtons()
+        showToast(up.error || '附件上传失败', 4500)
+        inp?.focus()
+        return
+      }
+      const text = up.text
+
+      const commitSentWorkerMessage = () => {
+        if (inp && inp.value.trim() === rawText) {
+          inp.value = ''
+          inp.style.height = 'auto'
+        }
+        if (pendingSnapshot.length > 0) {
+          const sentIds = new Set(pendingSnapshot.map((a) => a.id))
+          state.pendingAttachments = state.pendingAttachments.filter((a) => !sentIds.has(a.id))
+          patchAttachmentStripUI()
+        }
+        const baseHist = state.workerHistory || buildFallbackWorkerHistory(worker)
+        state.workerHistory = {
+          ...baseHist,
+          _isSwrSeed: false,
+          turnState: 'working',
+          startedAtMs: baseHist.startedAtMs || startedAtMs,
+          entries: [...(baseHist.entries || []), { kind: 'message', role: 'user', text, timestamp: startedAtMs }]
+        }
+        state.workerCache[worker.id] = state.workerHistory
+        state.optimisticPending = null
+        state.workerSending = false
+        patchChatModalHeader(bot)
+        patchChatModalStream(bot, { forceScrollBottom: true, smoothScroll: true })
+        syncComposerActionButtons()
+        inp?.focus()
+      }
+
+      if (state.demoMode || !hasOrca) {
+        commitSentWorkerMessage()
+        setTimeout(() => {
+          if (state.workerHistory && state.chatModalEntityId === worker.id) {
+            state.workerHistory = {
+              ...state.workerHistory,
+              turnState: 'done',
+              entries: [
+                ...(state.workerHistory.entries || []),
+                {
+                  kind: 'message',
+                  role: 'assistant',
+                  timestamp: Date.now(),
+                  text: `已收到补充指令：「${text}」。在真实 Orca 环境中将通过 \`${state.workerHistory.replyMode === 'dispatch' ? 'orca orchestration send' : 'orca agent send'}\` 送达 Worker **${worker.title}**。`
+                }
+              ]
+            }
+            state.workerCache[worker.id] = state.workerHistory
+            patchChatModalHeader(bot)
+            patchChatModalStream(bot, { smoothScroll: true })
+            syncComposerActionButtons()
+          }
+        }, 480)
+        return
+      }
+
+      try {
+        const res = await requestWorker('swarm.sendWorkerMessage', {
+          dispatchId: worker.dispatchId || undefined,
+          orcaSessionId: worker.orcaSessionId || undefined,
+          environment: bot.environment,
+          text,
+          isActive: state.workerHistory?.replyMode === 'dispatch' ? true : Boolean(worker.isActive)
+        })
+        if (!res || !res.ok) {
+          state.workerSending = false
+          state.optimisticPending = null
+          patchChatModalHeader(bot)
+          patchChatModalStream(bot)
+          syncComposerActionButtons()
+          showToast(res?.message || '发送指令失败', 4500)
+          inp?.focus()
+          return
+        }
+        commitSentWorkerMessage()
+        startWorkerReplyPolling(bot, worker)
+      } catch (err) {
+        state.workerSending = false
+        state.optimisticPending = null
+        patchChatModalHeader(bot)
+        patchChatModalStream(bot)
+        syncComposerActionButtons()
+        showToast(`发送失败：${err instanceof Error ? err.message : String(err)}`, 4500)
+        inp?.focus()
+      }
+    }
+
+    document.getElementById('btnSendWorkerMsg')?.addEventListener('click', () => void doSendWorker())
+    composer?.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault()
+        void doSendWorker()
+      }
+    })
+  }
+}
+
+function bindStaticModalEvents(bot) {
+  document.getElementById('btnCloseChatModal')?.addEventListener('click', closeChatModal)
+
+  document.getElementById('btnBackToChat')?.addEventListener('click', () => {
+    const ret = state.chatModalReturnView
+    state.chatModalReturnView = null
+    if (ret?.view === 'worker' && ret.entityId) {
+      openWorkerInModal(ret.entityId)
+      return
+    }
+    const cid = ret?.chatId || state.selectedChatId || bot.chats?.find((c) => c.home)?.id || bot.chats?.[0]?.id || null
+    openBotChatModal(bot.key, cid, 'chat')
+  })
+
+  document.getElementById('btnBackToParentWorker')?.addEventListener('click', (e) => {
+    const pid = e.currentTarget?.dataset?.parentWorker
+    if (pid) openWorkerInModal(pid)
+  })
+
+  // Draft Chat Composer
+  if (state.chatModalView === 'draft-chat') {
     const titleInp = document.getElementById('draftChatTitleInput')
+    const composer = document.getElementById('chatComposerInput')
     titleInp?.addEventListener('input', (e) => { state.draftChatTitle = e.target.value })
     composer?.addEventListener('input', (e) => { state.draftChatBody = e.target.value })
     const doCreateAndSend = async () => {
@@ -2955,74 +3856,18 @@ function bindChatModalEvents(bot) {
       if (e.isComposing || e.keyCode === 229) return
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void doCreateAndSend() }
     })
-  } else if (state.chatModalView === 'worker') {
-    const workerComposer = document.getElementById('workerComposerInput')
-    const found = findWorker(state.chatModalEntityId)
-    const worker = found?.worker
-    const doSendWorker = async () => {
-      const rawText = (workerComposer?.value || '').trim()
-      if ((!rawText && state.pendingAttachments.length === 0) || !worker || state.workerSending) return
-      workerComposer.value = ''
-      state.workerSending = true
-      const up = await uploadPendingAttachmentsAndBuildText(bot, rawText)
-      if (!up.ok) {
-        state.workerSending = false
-        showToast(up.error || '附件上传失败', 4000)
-        return
-      }
-      const text = up.text
-      if (!state.workerHistory) {
-        state.workerHistory = buildFallbackWorkerHistory(worker)
-      }
-      state.workerHistory.entries = [...(state.workerHistory.entries || []), { kind: 'message', role: 'user', text, timestamp: Date.now() }]
-      state.workerHistory.turnState = 'working'
-      renderChatModal()
-      scrollChatBottom(true)
-
-      if (state.demoMode || !hasOrca) {
-        setTimeout(() => {
-          state.workerSending = false
-          if (state.workerHistory) {
-            state.workerHistory.turnState = 'done'
-            state.workerHistory.entries.push({
-              kind: 'message',
-              role: 'assistant',
-              text: `已收到补充指令：「${text}」。在真实 Orca 环境中将通过 \`${state.workerHistory.replyMode === 'dispatch' ? 'orca orchestration send' : 'orca agent send'}\` 送达 Worker **${worker.title}**。`
-            })
-          }
-          renderChatModal()
-          scrollChatBottom()
-        }, 480)
-        return
-      }
-
-      try {
-        const res = await requestWorker('swarm.sendWorkerMessage', {
-          dispatchId: worker.dispatchId || undefined,
-          orcaSessionId: worker.orcaSessionId || undefined,
-          environment: bot.environment,
-          text,
-          isActive: state.workerHistory?.replyMode === 'dispatch' ? true : Boolean(worker.isActive)
-        })
-        state.workerSending = false
-        if (!res.ok) {
-          showToast(res.message)
-        } else {
-          startWorkerReplyPolling(bot, worker)
-        }
-        renderChatModal()
-      } catch (err) {
-        state.workerSending = false
-        showToast(`发送失败：${String(err)}`)
-        renderChatModal()
-      }
-    }
-    document.getElementById('btnSendWorkerMsg')?.addEventListener('click', doSendWorker)
-    workerComposer?.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void doSendWorker() }
-    })
   }
+
+  // Restore hidden chats (available in Bot Config)
+  document.getElementById('btnRestoreHiddenChats')?.addEventListener('click', () => {
+    const botChatIds = new Set((bot.chats || []).map((c) => c.id))
+    state.layout.hiddenChatIds = (state.layout.hiddenChatIds || []).filter((id) => !botChatIds.has(id))
+    applyCollisionAvoidance(bot.key)
+    persistLayoutDebounced()
+    renderCanvas()
+    renderChatModal({ forceRemount: true })
+    showToast('已恢复画布上隐藏的聊天')
+  })
 
   // Config sub-events
   document.getElementById('btnOpenNativeSettings')?.addEventListener('click', async () => {
@@ -3039,7 +3884,7 @@ function bindChatModalEvents(bot) {
     showToast(res.message)
   })
   el.chatModal.querySelectorAll('[data-file-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => { state.botFileTab = btn.dataset.fileTab; renderChatModal() })
+    btn.addEventListener('click', () => { state.botFileTab = btn.dataset.fileTab; renderChatModal({ forceRemount: true }) })
   })
   document.getElementById('btnSaveBotFile')?.addEventListener('click', async () => {
     const content = document.getElementById('cfgBotFileTextarea')?.value ?? ''
@@ -3094,7 +3939,7 @@ function startWorkerReplyPolling(bot, worker) {
   state.chatPollTimer = setInterval(() => {
     ticks++
     if (
-      ticks > 120 ||
+      ticks > 240 ||
       state.chatModalBotKey !== bot.key ||
       state.chatModalView !== 'worker' ||
       state.chatModalEntityId !== worker.id
@@ -3103,7 +3948,7 @@ function startWorkerReplyPolling(bot, worker) {
       return
     }
     void loadWorkerChatHistory(bot, worker, true)
-  }, 1800)
+  }, 1000)
 }
 
 function startChatReplyPolling(bot, chatId) {
@@ -3112,12 +3957,12 @@ function startChatReplyPolling(bot, chatId) {
   let ticks = 0
   state.chatPollTimer = setInterval(() => {
     ticks++
-    if (ticks > 120 || state.chatModalBotKey !== bot.key || state.selectedChatId !== chatId) {
+    if (ticks > 240 || state.chatModalBotKey !== bot.key || state.selectedChatId !== chatId) {
       stopChatPolling()
       return
     }
     void loadBotChatHistory(bot, chatId, true)
-  }, 1800)
+  }, 1000)
 }
 
 async function submitCreateNewBotChat(bot, subject, body) {
@@ -3206,16 +4051,15 @@ async function submitCreateNewBotChat(bot, subject, body) {
     state.draftChatTitle = ''
     state.draftChatBody = ''
     if (newChatId) {
-      openBotChatModal(bot.key, newChatId, 'chat')
-      state.chatHistory = {
+      state.chatCache[`${bot.environment}::${newChatId}`] = {
         ok: true,
         chatId: newChatId,
         agent: bot.agent,
         turnState: 'working',
-        entries: [{ kind: 'message', role: 'user', text: body }]
+        startedAtMs: Date.now(),
+        entries: [{ kind: 'message', role: 'user', text: body, timestamp: Date.now() }]
       }
-      renderChatModal()
-      scrollChatBottom()
+      openBotChatModal(bot.key, newChatId, 'chat')
       startChatReplyPolling(bot, newChatId)
     } else {
       // Refresh snapshot to pick up the newly created chat
@@ -3362,7 +4206,7 @@ function hideChatFromCanvas(chatId, chatTitle) {
   closeDeleteChatModal()
   renderCanvas()
   if (state.chatModalBotKey) renderChatModal()
-  showToast(`已从画布隐藏「${chatTitle}」（可在 Bot 对话窗左侧恢复）`)
+  showToast(`已从画布隐藏「${chatTitle}」（可在 Bot 配置页恢复）`)
 }
 
 function renderDeleteChatModal() {
@@ -4676,9 +5520,42 @@ window.addEventListener('mousedown', (e) => {
   }
 })
 
-// Backdrop click closes modals smoothly
+// Backdrop click closes modals smoothly + modal-scoped paste & drag-drop attachment capture
 el.chatModalBackdrop.addEventListener('mousedown', (e) => {
   if (e.target === el.chatModalBackdrop) closeChatModal()
+})
+el.chatModalBackdrop.addEventListener('dragover', (e) => {
+  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker')) return
+  const hasFiles = Array.from(e.dataTransfer?.types || []).includes('Files')
+  if (!hasFiles) return
+  e.preventDefault()
+  e.stopPropagation()
+  document.getElementById('composerDropZone')?.classList.add('is-drop-active')
+})
+el.chatModalBackdrop.addEventListener('dragleave', (e) => {
+  if (!el.chatModalBackdrop.contains(e.relatedTarget)) {
+    document.getElementById('composerDropZone')?.classList.remove('is-drop-active')
+  }
+})
+el.chatModalBackdrop.addEventListener('drop', (e) => {
+  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker')) return
+  e.preventDefault()
+  e.stopPropagation()
+  document.getElementById('composerDropZone')?.classList.remove('is-drop-active')
+  if (e.dataTransfer?.files?.length) {
+    addFilesAsPendingAttachments(e.dataTransfer.files)
+  }
+})
+window.addEventListener('paste', (e) => {
+  if (!state.chatModalBotKey || (state.chatModalView !== 'chat' && state.chatModalView !== 'worker')) return
+  if (state.createModalOpen || state.quickChatBotKey || state.deleteChatTarget || state.needsModalBotKey) return
+  const items = Array.from(e.clipboardData?.items || [])
+  const files = items.filter((it) => it.kind === 'file').map((it) => it.getAsFile()).filter(Boolean)
+  if (files.length > 0) {
+    e.preventDefault()
+    e.stopPropagation()
+    addFilesAsPendingAttachments(files)
+  }
 })
 el.createBotModalBackdrop.addEventListener('mousedown', (e) => {
   if (e.target === el.createBotModalBackdrop) closeCreateBotModal()
@@ -5184,11 +6061,16 @@ async function init() {
       if (!state.demoMode) {
         state.snapshot = snap
         renderCanvas()
-        // Never wipe active composer text during periodic snapshot pushes!
-        if (state.chatModalBotKey && !isTypingTarget(document.activeElement) && state.chatModalView !== 'config' && state.chatModalView !== 'draft-chat') {
-          renderChatModal()
+        // Zero full re-render: incrementally patch header/running-pill/stream without ever touching composer!
+        if (state.chatModalBotKey && (state.chatModalView === 'chat' || state.chatModalView === 'worker')) {
+          const openBot = findBot(state.chatModalBotKey)
+          if (openBot) {
+            patchChatModalHeader(openBot)
+            patchChatModalStream(openBot)
+          }
         }
         void fetchMissingAvatars(snap?.bots || [])
+        prewarmAllEnvModelsInBackground(snap)
       }
     })
     window.orca.plugin.on('swarm.layoutUpdated', (layout) => {
@@ -5227,6 +6109,7 @@ async function init() {
       fitToView()
       void fetchMissingAvatars(boot.snapshot?.bots || [])
       void prefetchMascotAvatarsInBackground()
+      prewarmAllEnvModelsInBackground(boot.snapshot)
     } catch (err) {
       state.bootLoaded = true
       renderCanvas()
@@ -5239,7 +6122,12 @@ async function init() {
       if (injected.avatars) Object.assign(state.avatarCache, injected.avatars)
       if (injected.imageCache) Object.assign(state.imageCache, injected.imageCache)
       if (Array.isArray(injected.mascotIds) && injected.mascotIds.length > 0) state.mascotIds = injected.mascotIds
-      if (injected.prewarmedAgents) Object.assign(state.prewarmedAgents, injected.prewarmedAgents)
+      if (injected.prewarmedAgents) {
+        Object.assign(state.prewarmedAgents, injected.prewarmedAgents)
+        for (const [env, res] of Object.entries(injected.prewarmedAgents)) {
+          if (res?.selectedAgent) state.prewarmedModelsByKey[`${env}::${res.selectedAgent}`] = res
+        }
+      }
       if (injected.prewarmedRepos) Object.assign(state.prewarmedRepos, injected.prewarmedRepos)
       state.snapshot = injected.snapshot
       state.liveSnapshot = injected.snapshot
@@ -5259,6 +6147,31 @@ async function init() {
       state.viewStyle = state.layout.viewStyle || 'card'
       state.demoChats = demo.demoChatHistories
       state.demoMode = true
+      const demoModels = {
+        ok: true,
+        selectedAgent: 'antigravity',
+        agents: [{ id: 'antigravity', name: 'Antigravity', isDefault: true }],
+        models: [
+          {
+            id: 'gemini-4-neon',
+            label: 'Gemini 4 Neon',
+            isDefault: true,
+            efforts: [
+              { value: 'low', label: 'Low' },
+              { value: 'medium', label: 'Medium' },
+              { value: 'high', label: 'High' },
+              { value: 'xhigh', label: 'Extra' }
+            ],
+            defaultEffort: 'xhigh'
+          }
+        ]
+      }
+      state.prewarmedAgents.local = demoModels
+      state.prewarmedAgents['1002'] = demoModels
+      state.prewarmedAgents['1003'] = demoModels
+      state.prewarmedModelsByKey['local::antigravity'] = demoModels
+      state.prewarmedModelsByKey['1002::antigravity'] = demoModels
+      state.prewarmedModelsByKey['1003::antigravity'] = demoModels
       applyTheme('light')
     }
     renderCanvas()

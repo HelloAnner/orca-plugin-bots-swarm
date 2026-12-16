@@ -5,11 +5,13 @@ import {
   DEFAULT_COLLISION_GAP_Y,
   buildEdgeGeometry,
   computeAutoLayout,
+  computeBotTreeFootprint,
   computeSatelliteLayout,
   computeZonesAroundPositions,
   getBotBoundingBox,
   getNodeMetrics,
   getVisibleChatsForBot,
+  groupWorkersByChatForBot,
   hasAnyNodeOverlap,
   resolveCollisions
 } from './layout.js'
@@ -239,45 +241,99 @@ describe('grid zones, dual view styles, masonry packing, collision avoidance, an
     assert.equal(placedPills.length, demo.layout.manualEdges.length)
   })
 
-  test('4-tier Bot -> Chat -> Worker -> Subagent layout folds >4 chats, protects Home from hiding, and attaches workers under their owning chat', () => {
+  test('filters out redundant Home chat nodes, attaches Home/unmatched workers directly under parent Bot, keeps non-Home chats folded >4, and has zero overlap', () => {
     const demo = buildDemoBundle()
     const bots = demo.snapshot.bots
     const chatBot = bots.find((b) => b.key === 'bot:1002:chat-1002')!
+    const idleBot = bots.find((b) => b.key === 'bot:1002:fy')!
+    const revBot = bots.find((b) => b.key === 'bot:1002:wufan-rev')!
+    const dev = bots.find((b) => b.key === 'bot:1002:wufan-dev')!
 
-    // 5 chats -> default shows 4 (Home first) + 1 folded
+    // 1. No Bot ever exposes a Home chat node in getVisibleChatsForBot
+    for (const bot of bots) {
+      const vis = getVisibleChatsForBot(bot, new Set([bot.key]), new Set())
+      assert.equal(
+        vis.allChats.some((c: { home?: boolean }) => Boolean(c.home)),
+        false,
+        `Expected Home chat to be excluded from canvas for ${bot.key}`
+      )
+    }
+
+    // 2. Idle bot with only a Home chat and zero active workers has zero extra tree footprint
+    const idleFp = computeBotTreeFootprint(idleBot, new Set(), false, 'card')
+    assert.equal(idleFp.extraHeight, 0)
+    assert.equal(idleFp.extraRight, 0)
+
+    // 3. chat-1002 has 1 Home + 5 non-Home chats -> default shows 4 non-Home chats + 1 folded
     const folded = getVisibleChatsForBot(chatBot, new Set(), new Set())
     assert.equal(folded.visibleChats.length, 4)
-    assert.equal(folded.visibleChats[0].home, true)
+    assert.equal(folded.visibleChats.every((c: { home?: boolean }) => !c.home), true)
     assert.equal(folded.hiddenOverflowCount, 1)
 
-    // Home chat is NEVER hidden even if its id is passed into hiddenChatIdsSet
-    const hiddenWithHome = new Set([chatBot.chats[0].id, chatBot.chats[2].id])
-    const afterHide = getVisibleChatsForBot(chatBot, new Set(), hiddenWithHome)
-    assert.equal(afterHide.visibleChats[0].home, true)
-    assert.equal(afterHide.allChats.some((c) => c.id === chatBot.chats[2].id), false)
+    // Hiding a non-Home chat excludes it cleanly
+    const hiddenNonHome = new Set([chatBot.chats[2].id])
+    const afterHide = getVisibleChatsForBot(chatBot, new Set(), hiddenNonHome)
+    assert.equal(afterHide.allChats.some((c: { id: string }) => c.id === chatBot.chats[2].id), false)
+    assert.equal(afterHide.visibleChats.length, 4)
+    assert.equal(afterHide.hiddenOverflowCount, 0)
 
-    // Expanding shows all 5 chats
+    // Expanding shows all 5 non-Home chats
     const expanded = getVisibleChatsForBot(chatBot, new Set([chatBot.key]), new Set())
     assert.equal(expanded.visibleChats.length, 5)
     assert.equal(expanded.hiddenOverflowCount, 0)
 
-    // Verify 4-tier positioning: Bot -> Chat -> Worker -> Subagent strictly descend in Y and indent cleanly in X
+    // 4. Workers belonging to Home chat (or missing chatId) attach directly to Bot as unattachedWorkers
+    const revVis = getVisibleChatsForBot(revBot, new Set(), new Set())
+    const revGrouped = groupWorkersByChatForBot(revVis.visibleChats, revBot.workers)
+    assert.equal(revVis.visibleChats.length, 0)
+    assert.equal(revGrouped.unattachedWorkers.length, 2)
+
+    // 5. Verify satellite positions: zero Home chips in chatPositions, direct Home workers under Bot trunk, non-Home chat workers indented under chat
+    const m = getNodeMetrics('card')
     const { positions } = computeAutoLayout(bots, {}, new Set(), false, 'card')
     const posMap = positions as PosMap
     const sat = computeSatelliteLayout(bots, posMap, new Set(), false, 'card')
-    const dev = bots.find((b) => b.key === 'bot:1002:wufan-dev')!
-    const devPos = posMap[dev.key]
-    const chatPosMap = sat.chatPositions as Record<string, { x: number; y: number }>
+    const chatPosMap = sat.chatPositions as Record<string, { x: number; y: number; botKey: string; chatId: string }>
     const workerPosMap = sat.workerPositions as PosMap
     const subPosMap = sat.subagentPositions as PosMap
 
+    // No Home chat ID appears anywhere in rendered chatPositions
+    for (const bot of bots) {
+      for (const c of bot.chats || []) {
+        if (c.home) {
+          assert.equal(
+            chatPosMap[`${bot.key}::${c.id}`],
+            undefined,
+            `Expected no rendered chat chip for Home chat ${bot.key}::${c.id}`
+          )
+        }
+      }
+    }
+
+    // Home-attached workers of wufan-rev attach directly to wufan-rev's Bot trunk (x = botX + trunkOffsetX + 12)
+    const revPos = posMap[revBot.key]
+    const revW1Pos = workerPosMap['worker:1002:ctx_demo_rev_1']
+    const revW2Pos = workerPosMap['worker:1002:ctx_demo_rev_2']
+    assert.ok(revW1Pos && revW2Pos)
+    assert.equal(revW1Pos.x, Math.round(revPos.x + m.trunkOffsetX + 12))
+    assert.equal(revW2Pos.x, Math.round(revPos.x + m.trunkOffsetX + 12))
+    assert.ok(revW1Pos.y > revPos.y + m.nodeH && revW2Pos.y > revW1Pos.y)
+    const revW1Link = (sat.branchLinks as Array<{ id: string; fromX: number; fromY: number }>).find((l) =>
+      l.id.endsWith(':worker:1002:ctx_demo_rev_1')
+    )
+    assert.ok(revW1Link)
+    assert.equal(revW1Link!.fromX, Math.round(revPos.x + m.trunkOffsetX))
+    assert.equal(revW1Link!.fromY, Math.round(revPos.y + m.nodeH + 1))
+
+    // Non-Home chat worker of wufan-dev stays cleanly nested under its owning non-Home chat
+    const devPos = posMap[dev.key]
     const chat2Pos = chatPosMap[`${dev.key}::demo-chat-dev-2`]
     const workerPos = workerPosMap['worker:1002:ctx_demo_dev_1']
     const subPos = subPosMap['sub:demo:1']
-
     assert.ok(chat2Pos && workerPos && subPos)
     assert.ok(chat2Pos.y > devPos.y && workerPos.y > chat2Pos.y && subPos.y > workerPos.y)
     assert.ok(chat2Pos.x > devPos.x && workerPos.x > chat2Pos.x && subPos.x > workerPos.x)
     assert.ok(sat.chatFoldChips.some((fc: { botKey: string; hiddenCount: number }) => fc.botKey === chatBot.key && fc.hiddenCount === 1))
+    assert.equal(hasAnyNodeOverlap(bots, posMap, 'card'), false)
   })
 })

@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import * as fsp from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -1809,34 +1809,141 @@ function normalizeSafeImagePath(rawInput: string): { ok: true; absPath: string; 
   return { ok: true, absPath: normalized, mime }
 }
 
-const defaultRemoteImageReader: RemoteImageReader = async (env, absPath, maxBytes) => {
+export function buildRemoteImageReaderScript(absPath: string, maxBytes: number): string {
   const b64Path = Buffer.from(absPath, 'utf8').toString('base64')
-  const pyCode = [
+  const safeMax = Math.max(1, Math.floor(Number(maxBytes) || MAX_READ_IMAGE_BYTES))
+  return [
     'import base64, os, sys',
-    'p = base64.b64decode(sys.argv[1]).decode("utf-8")',
-    'if not os.path.isfile(p): sys.exit(2)',
-    `if os.path.getsize(p) > ${maxBytes}: sys.exit(3)`,
-    'with open(p, "rb") as f: sys.stdout.write(base64.b64encode(f.read()).decode("ascii"))'
-  ].join('; ')
-  return await new Promise((resolve) => {
-    execFile(
+    `p = base64.b64decode("${b64Path}").decode("utf-8")`,
+    'if not os.path.isfile(p):',
+    '    sys.exit(2)',
+    `if os.path.getsize(p) > ${safeMax}:`,
+    '    sys.exit(3)',
+    'with open(p, "rb") as f:',
+    '    sys.stdout.write(base64.b64encode(f.read()).decode("ascii"))',
+    ''
+  ].join('\n')
+}
+
+export function buildRemoteAttachmentWriterScript(
+  stampedFileName: string,
+  data: Uint8Array,
+  uploadsDir = '~/.orca/chat-scratch/swarm-uploads'
+): string {
+  const b64Name = Buffer.from(stampedFileName, 'utf8').toString('base64')
+  const b64Dir = Buffer.from(uploadsDir, 'utf8').toString('base64')
+  const b64Payload = Buffer.from(data).toString('base64')
+  return [
+    'import base64, os, sys',
+    `name = base64.b64decode("${b64Name}").decode("utf-8")`,
+    `raw_dir = base64.b64decode("${b64Dir}").decode("utf-8")`,
+    'd = os.path.expanduser(raw_dir)',
+    'os.makedirs(d, exist_ok=True)',
+    'p = os.path.join(d, os.path.basename(name))',
+    `raw = base64.b64decode("${b64Payload}")`,
+    'with open(p, "wb") as f:',
+    '    f.write(raw)',
+    'sys.stdout.write(p)',
+    ''
+  ].join('\n')
+}
+
+function runRemotePythonScript(
+  env: string,
+  script: string,
+  options: { timeoutMs: number; maxStdoutChars?: number }
+): Promise<{ code: number | null; stdout: string; stderr: string; error?: string; timedOut?: boolean }> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (res: { code: number | null; stdout: string; stderr: string; error?: string; timedOut?: boolean }) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(res)
+    }
+
+    // Pass ONLY shell-safe static arguments; pipe the full Python script via stdin (`python3 -`)
+    // so remote zsh/bash never parses quotes/parens and ARG_MAX is never exceeded.
+    const child = spawn(
       'ssh',
-      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', env, '/usr/bin/python3', '-c', pyCode, b64Path],
-      { maxBuffer: 8 * 1024 * 1024, timeout: 10_000 },
-      (err, stdout) => {
-        if (err) {
-          const code = (err as { code?: number })?.code
-          if (code === 2) return resolve({ ok: false, error: '远端图片文件不存在' })
-          if (code === 3) return resolve({ ok: false, error: '远端图片超过 5 MiB 上限' })
-          return resolve({ ok: false, error: err.message })
-        }
-        const buf = Buffer.from(String(stdout || '').trim(), 'base64')
-        if (buf.length === 0) return resolve({ ok: false, error: '远端图片为空' })
-        if (buf.length > maxBytes) return resolve({ ok: false, error: '图片超过 5 MiB 上限' })
-        return resolve({ ok: true, data: buf })
-      }
+      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', env, '/usr/bin/python3', '-'],
+      { stdio: ['pipe', 'pipe', 'pipe'] }
     )
+
+    const maxOut = options.maxStdoutChars ?? 16 * 1024 * 1024
+    let out = ''
+    let errOut = ''
+    let overflowed = false
+
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch { /* ignore */ }
+      finish({ code: null, stdout: out, stderr: errOut, timedOut: true })
+    }, options.timeoutMs)
+
+    child.stdin.on?.('error', () => {
+      // Ignore EPIPE when ssh exits early; close/error handlers report full stderr
+    })
+    child.stdout.on('data', (chunk: Uint8Array | string) => {
+      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+      if (out.length + text.length > maxOut) {
+        overflowed = true
+        try { child.kill('SIGKILL') } catch { /* ignore */ }
+        return
+      }
+      out += text
+    })
+    child.stderr.on('data', (chunk: Uint8Array | string) => {
+      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+      if (errOut.length < 2048) {
+        errOut += text.slice(0, 2048 - errOut.length)
+      }
+    })
+    child.on('error', (err) => {
+      finish({ code: null, stdout: out, stderr: errOut, error: err.message })
+    })
+    child.on('close', (code) => {
+      if (overflowed) {
+        finish({ code, stdout: '', stderr: errOut, error: '远端返回内容超过体积上限' })
+        return
+      }
+      finish({ code, stdout: out, stderr: errOut })
+    })
+
+    try {
+      child.stdin.write(script)
+      child.stdin.end()
+    } catch (err) {
+      finish({
+        code: null,
+        stdout: out,
+        stderr: errOut,
+        error: err instanceof Error ? err.message : String(err)
+      })
+    }
   })
+}
+
+const defaultRemoteImageReader: RemoteImageReader = async (env, absPath, maxBytes) => {
+  const script = buildRemoteImageReaderScript(absPath, maxBytes)
+  const res = await runRemotePythonScript(env, script, {
+    timeoutMs: 15_000,
+    maxStdoutChars: Math.ceil(maxBytes * 1.5) + 4096
+  })
+  if (res.timedOut) return { ok: false, error: '读取远端图片超时' }
+  if (res.error) return { ok: false, error: res.error }
+  if (res.code === 2) return { ok: false, error: '远端图片文件不存在' }
+  if (res.code === 3) return { ok: false, error: '远端图片超过 5 MiB 上限' }
+  if (res.code !== 0) {
+    const detail = res.stderr.trim()
+    return {
+      ok: false,
+      error: detail ? `读取远端图片失败 (exit ${res.code}): ${detail}` : `读取远端图片失败 (exit ${res.code})`
+    }
+  }
+  const buf = Buffer.from(res.stdout.trim(), 'base64')
+  if (buf.length === 0) return { ok: false, error: '远端图片为空' }
+  if (buf.length > maxBytes) return { ok: false, error: '图片超过 5 MiB 上限' }
+  return { ok: true, data: buf }
 }
 
 export async function readLocalImage(
@@ -1895,49 +2002,21 @@ function sanitizeAttachmentFileName(rawName: string): { ok: true; stampedName: s
 }
 
 const defaultRemoteAttachmentWriter: RemoteAttachmentWriter = async (env, stampedFileName, data) => {
-  const b64Name = Buffer.from(stampedFileName, 'utf8').toString('base64')
-  const b64Payload = Buffer.from(data).toString('base64')
-  const pyCode = [
-    'import base64, os, sys',
-    'name = base64.b64decode(sys.argv[1]).decode("utf-8")',
-    'd = os.path.expanduser("~/.orca/chat-scratch/swarm-uploads")',
-    'os.makedirs(d, exist_ok=True)',
-    'p = os.path.join(d, os.path.basename(name))',
-    'raw = base64.b64decode(sys.stdin.read().strip())',
-    'with open(p, "wb") as f: f.write(raw)',
-    'sys.stdout.write(p)'
-  ].join('; ')
-
-  return await new Promise((resolve) => {
-    const child = spawn(
-      'ssh',
-      ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', env, '/usr/bin/python3', '-c', pyCode, b64Name],
-      { stdio: ['pipe', 'pipe', 'ignore'] }
-    )
-    let out = ''
-    const timer = setTimeout(() => {
-      try { child.kill('SIGKILL') } catch { /* ignore */ }
-      resolve({ ok: false, error: '上传附件到远端超时' })
-    }, 15_000)
-
-    child.stdout.on('data', (chunk: Uint8Array | string) => {
-      out += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
-    })
-    child.on('error', (err) => {
-      clearTimeout(timer)
-      resolve({ ok: false, error: err.message })
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      if (code === 0 && out.trim()) {
-        resolve({ ok: true, path: out.trim() })
-      } else {
-        resolve({ ok: false, error: `远端写入失败 (exit ${code})` })
-      }
-    })
-    child.stdin.write(b64Payload)
-    child.stdin.end()
+  const script = buildRemoteAttachmentWriterScript(stampedFileName, data)
+  const res = await runRemotePythonScript(env, script, {
+    timeoutMs: 20_000,
+    maxStdoutChars: 65_536
   })
+  if (res.timedOut) return { ok: false, error: '上传附件到远端超时' }
+  if (res.error) return { ok: false, error: res.error }
+  if (res.code === 0 && res.stdout.trim()) {
+    return { ok: true, path: res.stdout.trim() }
+  }
+  const detail = res.stderr.trim()
+  return {
+    ok: false,
+    error: detail ? `远端写入失败 (exit ${res.code}): ${detail}` : `远端写入失败 (exit ${res.code})`
+  }
 }
 
 export async function uploadChatAttachment(

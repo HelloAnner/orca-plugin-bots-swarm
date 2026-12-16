@@ -128,6 +128,17 @@ describe('markdown renderer & system noise folding', () => {
     assert.ok(!html.includes('data:image/svg+xml'))
   })
 
+  test('renders synchronously from resolveLocalImage cache without placeholder flash', () => {
+    const fakePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+    const md = '[附件图片: /tmp/cached-shot.png]\n\n![对比图](file:///tmp/uncached.png)'
+    const html = renderMarkdown(md, {
+      resolveLocalImage: (p: string) => (p === '/tmp/cached-shot.png' ? fakePng : null)
+    })
+    assert.ok(html.includes(`<img class="orca-md-img" src="${fakePng}"`))
+    assert.ok(!html.includes('data-local-img-path="/tmp/cached-shot.png"'))
+    assert.ok(html.includes('data-local-img-path="/tmp/uncached.png"'))
+  })
+
   test('formatElapsedDuration formats seconds, minutes, and hours identically to Orca', () => {
     assert.equal(formatElapsedDuration(0), '0s')
     assert.equal(formatElapsedDuration(8400), '8s')

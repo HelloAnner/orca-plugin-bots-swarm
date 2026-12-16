@@ -1,8 +1,8 @@
 // Structured Orca-native spatial layout engine supporting two crisp modes:
 // 1. `card` (Default): Executive Enterprise Card (204x84) with aligned host zones
 // 2. `avatar`: Ultra-compact Orca Avatar Token (112x88 slot, 54x54 squircle) for 50+ Bots
-// Both modes render a 4-tier tree trunk: Bot -> Home/Other Chats -> Workers -> Subagents,
-// with obstacle-free orthogonal corridor routing.
+// Both modes render a clean tree trunk: Bot -> Direct Workers & Non-Home Chats -> Chat Workers -> Subagents,
+// with obstacle-free orthogonal corridor routing (redundant Home chat nodes are never rendered on canvas).
 
 export const BOT_AVATAR_SIZE = 54
 export const BOT_NODE_W = 112
@@ -109,15 +109,13 @@ export function getVisibleWorkersForBot(bot, expandedHistorySet, showSettledDefa
 }
 
 export function getVisibleChatsForBot(bot, expandedChatsSet = new Set(), hiddenChatIdsSet = new Set()) {
+  // Never render redundant `Home` chat nodes on the canvas; clicking the Bot card directly opens Home.
   const unclosed = (bot.chats || []).filter((c) => {
-    if (c.closed) return false
-    if (!c.home && hiddenChatIdsSet && hiddenChatIdsSet.has(c.id)) return false
+    if (c.closed || c.home) return false
+    if (hiddenChatIdsSet && hiddenChatIdsSet.has(c.id)) return false
     return true
   })
-  const sorted = [...unclosed].sort((a, b) => {
-    if (a.home !== b.home) return a.home ? -1 : 1
-    return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)
-  })
+  const sorted = [...unclosed].sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
   const isExpanded = Boolean(expandedChatsSet && expandedChatsSet.has(bot.key))
   const visibleChats = isExpanded ? sorted : sorted.slice(0, DEFAULT_VISIBLE_CHATS)
   const hiddenOverflowCount = Math.max(0, sorted.length - visibleChats.length)
@@ -133,15 +131,13 @@ export function getVisibleChatsForBot(bot, expandedChatsSet = new Set(), hiddenC
 export function groupWorkersByChatForBot(visibleChats, visibleWorkers) {
   const byChatId = new Map()
   for (const c of visibleChats) byChatId.set(c.id, [])
-  const homeChat = visibleChats.find((c) => c.home) || visibleChats[0] || null
   const unattachedWorkers = []
 
   for (const w of visibleWorkers) {
     if (w.chatId && byChatId.has(w.chatId)) {
       byChatId.get(w.chatId).push(w)
-    } else if (homeChat) {
-      byChatId.get(homeChat.id).push(w)
     } else {
+      // Workers belonging to Home chat, empty chatId, or folded/hidden chats attach directly under the Bot
       unattachedWorkers.push(w)
     }
   }
@@ -175,6 +171,17 @@ export function computeBotTreeFootprint(
   let maxRight = m.nodeW
   const chatLeft = m.trunkOffsetX + 12
 
+  for (const w of unattachedWorkers) {
+    cursorY += m.workerStepY
+    const wLeft = m.trunkOffsetX + 12
+    maxRight = Math.max(maxRight, wLeft + m.workerW)
+    const subs = (w.subagents || []).slice(0, 3)
+    for (let i = 0; i < subs.length; i++) {
+      cursorY += m.subStepY
+      maxRight = Math.max(maxRight, wLeft + 19 + m.subW)
+    }
+  }
+
   for (const chat of visibleChats) {
     cursorY += m.chatStepY
     maxRight = Math.max(maxRight, chatLeft + m.chatW)
@@ -194,17 +201,6 @@ export function computeBotTreeFootprint(
   if (hasFoldChip) {
     cursorY += m.moreChatsStepY
     maxRight = Math.max(maxRight, chatLeft + m.chatW)
-  }
-
-  for (const w of unattachedWorkers) {
-    cursorY += m.workerStepY
-    const wLeft = m.trunkOffsetX + 12
-    maxRight = Math.max(maxRight, wLeft + m.workerW)
-    const subs = (w.subagents || []).slice(0, 3)
-    for (let i = 0; i < subs.length; i++) {
-      cursorY += m.subStepY
-      maxRight = Math.max(maxRight, wLeft + 19 + m.subW)
-    }
   }
 
   for (let i = 0; i < directSubs.length; i++) {
@@ -636,8 +632,8 @@ export function computeZonesAroundPositions(
 }
 
 /**
- * Places 4-tier tree under each Bot:
- *   Bot -> Home & Other Chats -> Workers -> Subagents
+ * Places tree under each Bot:
+ *   Bot -> Direct (Home/unattached) Workers + Non-Home Chats -> Chat Workers -> Subagents
  * along crisp left-aligned vertical trunks, returning exact obstacle bounding rects.
  */
 export function computeSatelliteLayout(
@@ -739,6 +735,10 @@ export function computeSatelliteLayout(
     const botTrunkStartY = Math.round(bPos.y + m.nodeH + 1)
     let cursorY = botTrunkStartY + TREE_TOP_GAP
 
+    for (const w of unattachedWorkers) {
+      cursorY = placeWorkerWithSubagents(bot.key, w, Math.round(botTrunkX + 12), cursorY, botTrunkX, botTrunkStartY)
+    }
+
     for (const chat of visibleChats) {
       const cx = Math.round(botTrunkX + 12)
       const cy = Math.round(cursorY)
@@ -808,10 +808,6 @@ export function computeSatelliteLayout(
         toY: Math.round(fy + m.moreChatsH / 2)
       })
       cursorY += m.moreChatsStepY
-    }
-
-    for (const w of unattachedWorkers) {
-      cursorY = placeWorkerWithSubagents(bot.key, w, Math.round(botTrunkX + 12), cursorY, botTrunkX, botTrunkStartY)
     }
 
     for (const sub of directSubs) {
